@@ -35,6 +35,7 @@ from xfel_web.reconstruction import (
     read_refmac_rfactors,
     run_reconstruct,
     write_cross_sections,
+    format_duration,
     write_reconstruction_table,
 )
 
@@ -448,6 +449,14 @@ class LinkRecordTests(unittest.TestCase):
             self.assertEqual(read_link_records(path), [dropped])
 
 
+class DurationTests(unittest.TestCase):
+    def test_duration_reads_as_seconds_then_minutes(self):
+        self.assertEqual(format_duration(0), "0.0 s")
+        self.assertEqual(format_duration(12.34), "12.3 s")
+        self.assertEqual(format_duration(90), "1 min 30 s")
+        self.assertEqual(format_duration(3661), "1 h 1 min 1 s")
+
+
 class LoopTests(unittest.TestCase):
     def _run(
         self,
@@ -609,6 +618,7 @@ class LoopTests(unittest.TestCase):
                 rows[0],
                 [
                     "Step",
+                    "Time",
                     "R-factor",
                     "R-free",
                     "Added atom",
@@ -619,11 +629,12 @@ class LoopTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(rows[1][0], "1")
-            self.assertEqual(rows[1][1], "0.1631")
-            self.assertEqual(rows[1][2], "0.2185")
-            self.assertIn("O5", rows[1][3])
-            self.assertEqual(rows[2][3], "")
-            self.assertIn("Residual map", rows[2][7])
+            self.assertRegex(rows[1][1], r" s$")
+            self.assertEqual(rows[1][2], "0.1631")
+            self.assertEqual(rows[1][3], "0.2185")
+            self.assertIn("O5", rows[1][4])
+            self.assertEqual(rows[2][4], "")
+            self.assertIn("Residual map", rows[2][8])
             with zipfile.ZipFile(xlsx_path) as book:
                 sheet = book.read("xl/worksheets/sheet1.xml").decode("utf-8")
                 styles = book.read("xl/styles.xml").decode("utf-8")
@@ -656,7 +667,8 @@ class LoopTests(unittest.TestCase):
             with csv_path.open(encoding="utf-8", newline="") as handle:
                 row = list(csv.reader(handle))[1]
             self.assertEqual(row[1], "")
-            self.assertEqual(row[6], "")
+            self.assertEqual(row[2], "")
+            self.assertEqual(row[7], "")
             with zipfile.ZipFile(xlsx_path) as book:
                 sheet = book.read("xl/worksheets/sheet1.xml").decode("utf-8")
             self.assertIn("CA &lt;ALA&gt;", sheet)
@@ -706,6 +718,8 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(len(result["steps"][0]["coordinates"]), 3)
             self.assertEqual(result["steps"][1]["atom"], "")
             self.assertIn("Residual map", result["steps"][1]["note"])
+            self.assertRegex(result["steps"][0]["time"], r" s$")
+            self.assertRegex(result["steps"][1]["time"], r" s$")
             self.assertTrue(any("Added" in line and "O5" in line for line in logs))
             sections = (root / "out" / "r-iteration-01" / "density_sections_step01.txt").read_text()
             self.assertIn("# action added", sections)

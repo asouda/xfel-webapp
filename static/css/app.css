@@ -258,6 +258,16 @@ pre {
   font-size: 18px;
 }
 .form h2, .intro h2 { margin-top: 26px; font-size: 22px; }
+.method-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 26px;
+}
+.method-bar h2 { margin: 0; }
+.method-text { margin-top: 14px; }
+.method-text[hidden] { display: none; }
 .form h2:first-child { margin-top: 0; }
 .hint { color: var(--faint); font-size: 13px; margin: 6px 0 0; }
 .file-grid, .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; }

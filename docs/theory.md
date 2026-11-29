@@ -77,19 +77,19 @@ The electron density on a real-space grid is the inverse Fourier sum. With \(V\)
 \rho(\mathbf{r}) = \frac{1}{V} \sum_{hkl} F(hkl)\, e^{-2\pi i\, \mathbf{h}\cdot\mathbf{r}}.
 \]
 
-`fft` evaluates that sum over the resolution shell selected on the form and writes a CCP4 map of the asymmetric unit. Every workflow can set a custom FFT grid for the final map. A finer grid asks for the sampling of that higher resolution. The added reciprocal-space points are not in the MTZ, so they contribute zero amplitude. The complex number \(F(hkl)\) is the coefficient the workflow has assembled:
+`fft` evaluates that sum over the resolution shell selected on the form and writes a CCP4 map of the asymmetric unit. Every workflow can set a custom FFT grid for the final map. A limit finer than the reflections does not run `fft`: the same sum is evaluated directly on a cube centered on the site, at about one third of that spacing, after the unique coefficients have been expanded by the space-group operators and by Friedel's law. The added reciprocal-space points are not in the MTZ, so they contribute zero amplitude. The complex number \(F(hkl)\) is the coefficient the workflow has assembled:
 
 | Map | Coefficient inside the sum |
 | --- | --- |
 | Fo−Fo | \(\big(\|F_{\mathrm{light}}\| - \|F_{\mathrm{dark}}\|\big)\, e^{i\varphi_{\mathrm{ref}}}\), after `scaleit` has matched the overall scale and \(B\) factor of the two amplitude sets |
 | mFo−DFc | `DELFWT` with phase `PHDELWT`, where the amplitude is \(m\|F_o\| - D\|F_c\|\) |
-| 2mFo−DFc | `FWT` with phase `PHWT`, where the amplitude is \(2m\|F_o\| - D\|F_c\|\), multiplied in `fft` by the sharpening factor \(\exp\!\big(-\Delta B\,(\sin\theta/\lambda)^2\big)\) |
+| 2mFo−DFc | `FWT` with phase `PHWT`, where the amplitude is \(2m\|F_o\| - D\|F_c\|\), multiplied by the sharpening factor \(\exp\!\big(-\Delta B\,(\sin\theta/\lambda)^2\big)\) |
 
 The reconstruction workflow does not add a row. Every iteration transforms the omit-map coefficient of the model as it stands at that iteration.
 
 The weight \(m\) is the figure of merit, the expected cosine of the phase error. The factor \(D\) comes from the \(\sigma_A\) treatment of coordinate error: as the model becomes a poorer description of the data, \(D\) falls and \(|F_c|\) is down-weighted. REFMAC stores the already weighted difference as `DELFWT` / `PHDELWT`. The validation file stores the already weighted \(2mF_o-DF_c\) coefficient as `FWT` / `PHWT`.
 
-`fft` writes the map on the crystallographic grid. The app expands that map, repeating the unit cell by symmetry, and adds a border, 5 Å unless the form says otherwise, so the grid covers the coordinate file that will be drawn. The sigma on the padded map stays the value from `fft`. Coot then cuts a sphere around the chosen residue. PyMOL, and the browser viewer, contour that fragment. A level of \(n\) in sigma mode is \(n\) times the root-mean-square of the map that was written.
+`fft` writes the map on the crystallographic grid. The app expands that map, repeating the unit cell by symmetry, and adds a border, 5 Å unless the form says otherwise, so the grid covers the coordinate file that will be drawn. The sigma on the padded map stays the value from `fft`. A custom grid finer than the reflections skips both `fft` and this padding: the site cube is already the map Coot reads, and its sigma is the full-cell root-mean-square of the coefficients. Coot then cuts a sphere around the chosen residue. PyMOL, and the browser viewer, contour that fragment. A level of \(n\) in sigma mode is \(n\) times the root-mean-square of the map that was written.
 
 ## How refinement cycles are performed
 

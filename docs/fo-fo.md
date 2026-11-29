@@ -95,7 +95,7 @@ LABIN FP=F_DARK SIGFP=SIGF_DARK FPH1=F_LIGHT SIGFPH1=SIGF_LIGHT
 
 Dark is `FP`, the reference. Light is `FPH1`, the second amplitude set in the SCALEIT convention. The output is `scaleit_6w1v_6w1o.mtz`, with the light amplitudes replaced by their scaled values. The log line to read is the overall \(R\) factor. Values around 0.10–0.15 are typical for a usable isomorphous XFEL pair. A much larger \(R\) usually means the crystals differ by more than a local change, or that one dataset is poor.
 
-**8. Fourier-transform the difference.** `fft` sums
+**8. Fourier-transform the difference.** The difference sum is
 
 \[
 \Delta\rho(\mathbf{r}) \propto \sum_{hkl} \big(|F_{\mathrm{LIGHT}}| - |F_{\mathrm{DARK}}|\big)\, e^{i\varphi_{\mathrm{ref}}}\, e^{-2\pi i\, \mathbf{h}\cdot\mathbf{r}}
@@ -108,9 +108,9 @@ RESOLUTION <low> <grid>
 LABIN F1=F_LIGHT SIG1=SIGF_LIGHT F2=F_DARK SIG2=SIGF_DARK PHI=PHI_REF
 ```
 
-`<grid>` is the high-resolution cutoff while the FFT-grid switch is off. Turn the switch on and a smaller number replaces `<grid>` only. Points beyond the coefficients contribute zero amplitude. The map name then gains `_grid` and that limit. `F1` minus `F2`, with phase `PHI`, is the signed difference Fourier. Positive density is stronger in `6w1v`. Negative density is stronger in `6w1o`. The map at this stage covers the asymmetric unit.
+`<grid>` is the high-resolution cutoff while the FFT-grid switch is off. Turn the switch on and set a limit finer than the reflections: `fft` is not run. The same difference, including the symmetry expansion `fft` would apply, is summed directly on a cube centered on the site. Points beyond the coefficients contribute zero amplitude. The map name then gains `_grid` and that limit, and that cube is the extended map. `F1` minus `F2`, with phase `PHI`, is the signed difference Fourier. Positive density is stronger in `6w1v`. Negative density is stronger in `6w1o`.
 
-**9. Cover the light model.** The app repeats the unit cell and pads the grid by the extended map border (default 5 Å) around the light coordinates, writing `*_extended.ccp4`. The sigma stays the value from `fft`. Later steps use that extended map.
+**9. Cover the light model.** While the FFT-grid switch is off, the app repeats the unit cell and pads the grid by the extended map border (default 5 Å) around the light coordinates, writing `*_extended.ccp4`. The sigma stays the value from `fft`. A finer custom grid skips this pad. Later steps use that extended map.
 
 **10. Export the site fragment.** Headless Coot loads the extended map as a difference map and the light coordinates, centres on the centroid of `OEY` A416 (and on any extra copies listed on the form), and writes a sphere of radius equal to the clip radius (default 10 Å). The σ value passed into the Coot script affects only the contour drawn inside that Coot session. The voxels in the `.map` file are the clipped map.
 
@@ -168,7 +168,7 @@ Six files, three per structure. The labels on the form are short names used in t
 | --- | --- |
 | Phase source | Light validation phases (the Fig. 1a default), dark validation phases (the classical reference), or either zero-cycle REFMAC phase |
 | Resolution source | Shell used by `scaleit` and `fft`. Explicit cutoffs show the two fields. The high-resolution cutoff should be no finer than the worse dataset |
-| Custom FFT grid for the final map | Off samples at that shell. On, a smaller number extends the `fft` grid with zero amplitude beyond the coefficients |
+| Custom FFT grid for the final map | Off samples at that shell with `fft`. On, a smaller number sums that finer grid directly, with zero amplitude beyond the coefficients |
 | PNG sigma levels | Nested contours in the PyMOL figure. A single level is a cleaner figure than \(3\), \(4\), and \(5\) |
 | Viewer sigma minimum and maximum | Range of the one isosurface in the browser. The PNG levels are independent |
 | Extended map border, clip radius, carve | How much map is stored, how much is clipped, and how tightly the mesh hugs the atoms |

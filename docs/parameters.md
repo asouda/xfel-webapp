@@ -15,7 +15,7 @@ Shared crystallographic meaning is on the [background](concepts.md) page. Each w
 | Resolution | Subframe on every workflow. The source is the structure-factor file or explicit cutoffs |
 | Low-resolution cutoff (Å) | Shown only for explicit cutoffs. Larger number |
 | High-resolution cutoff (Å) | Shown only for explicit cutoffs. Smaller number |
-| Set a custom FFT grid resolution for the final map (Å) | Switch on every workflow. Off samples at the high-resolution limit. On, a smaller number extends the `fft` grid with zero amplitude |
+| Set a custom FFT grid resolution for the final map (Å) | Switch on every workflow. Off samples at the high-resolution limit with `fft`. On, a smaller number sums that finer grid directly, with zero amplitude beyond the coefficients |
 | Extended map border (Å) | In the Resolution subframe. Padding around the model, in ångströms. Default 5 |
 | Phase source | Fo−Fo only. Default is the light validation file |
 | Sharpening ΔB (Å²) | 2mFo−DFc only. Default −40 |
@@ -65,7 +65,7 @@ The structure-factor file is the default resolution source on every form. The tw
 - Fo−Fo uses the common shell of the two structure-factor MTZs: the poorer low-resolution limit and the poorer high-resolution limit.
 - The omit map and the reconstruction use the observed reflection MTZ. An mmCIF is converted with `cif2mtz` first; an MTZ supplied on the form is that file. Resolution is read before `ctruncate`. The reconstruction repeats that shell on every iteration.
 - The 2mFo−DFc map uses the structure-factor MTZ as the cutoff. The coefficients that are transformed are `FWT` / `PHWT`, and the log warns if the high-resolution cutoff is finer than the `FWT` file.
-- Every workflow can set a custom FFT grid for the final map. The switch starts off, and the grid then matches the high-resolution limit of the coefficients. A smaller number samples that shell on the grid of the finer limit. Reciprocal-space points beyond the coefficients contribute zero amplitude. A number coarser than the coefficient limit is rejected. The extended-map name gains `_grid` and that limit, so the finer map is not reused in place of the ordinary one.
+- Every workflow can set a custom FFT grid for the final map. The switch starts off, and the grid then matches the high-resolution limit of the coefficients, which `fft` writes. A smaller number is finer than the reflections: `fft` is not run, and the density is summed directly on a site cube at about one third of that spacing. Reciprocal-space points beyond the coefficients contribute zero amplitude. A number coarser than the coefficient limit is rejected. The extended-map name gains `_grid` and that limit, so the finer map is not reused in place of the ordinary one.
 
 Explicit resolution requires the low-resolution cutoff to be larger than the high-resolution cutoff, and both to be positive. The explicit numbers stored on the forms, used only in that mode, are 20.0–2.10 Å (Fo−Fo), 30.0–1.89 Å (omit map and reconstruction), and 30.0–2.09 Å (2mFo−DFc).
 

@@ -24,7 +24,7 @@ With the default choice, every heavy atom that is in the reference and absent fr
 
 ## What one iteration does
 
-The programs inside each iteration are the omit-map programs: `cif2mtz` when the reflections are mmCIF, `mtzdump`, `ctruncate` when the file holds intensities, `cad`, `refmac5`, `fft`, then the map padding, Coot, and PyMOL. The commands are the ones on the [omit-map page](omit-map.md). The reconstruction adds the steps below, and it repeats them.
+The programs inside each iteration are the omit-map programs: `cif2mtz` when the reflections are mmCIF, `mtzdump`, `ctruncate` when the file holds intensities, `cad`, `refmac5`, then `fft` and the map padding. A custom FFT grid finer than the reflections skips `fft` and the padding and sums the site cube directly. Coot and PyMOL follow. The commands are the ones on the [omit-map page](omit-map.md). The reconstruction adds the steps below, and it repeats them.
 
 The input omit file is copied to `{omit model name}_working.pdb` in the output directory and is not modified. Each iteration copies that working file to `r-iteration-01`, `r-iteration-02`, and so on, as `{omit model name}_omit.pdb`, and runs the omit map in that subdirectory. Coordinate, map, CCP4, and density-section files in the iteration directory then receive `_step01`, `_step02`, and so on, before the extension. A PNG written for a map-check pause receives the same suffix. Logs, MTZ files, and the PyMOL script keep their names. The paths inside those scripts and logs are updated to the new file names.
 
@@ -98,7 +98,7 @@ Each iteration has its own subdirectory.
 | `r-iteration-NN/density_sections_stepNN.txt` | Cross sections through the peak. Written when a peak was found. The header records the voxel, the density, the peak coordinates, the atom, and the action |
 | `{omit model name}_working.pdb` | The omit model that will enter the next iteration. After the last iteration, this is still the model that entered that refinement |
 | `{omit model name}_reconstructed_final.pdb` | A copy of the last iteration’s refined coordinates, the iteration that inserts no atom |
-| `{omit model name}_reconstruction.csv`, `{omit model name}_reconstruction.xlsx` | The finished reconstruction table: step, R-factor, R-free, added atom, coordinates, distance to the reference atom, voxel density, and note |
+| `{omit model name}_reconstruction.csv`, `{omit model name}_reconstruction.xlsx` | The finished reconstruction table: step, time, R-factor, R-free, added atom, coordinates, distance to the reference atom, voxel density, and note |
 
 A finer FFT grid adds `_grid` and that limit to the map name, as on the omit map. The decimal point in the limit is replaced with `p`.
 
@@ -110,4 +110,4 @@ A warning above 1 Å means the nearest missing reference atom does not sit on th
 
 The model in an iteration figure is the REFMAC coordinate set for that iteration, before the new atom is inserted. With zero cycles the heavy atoms are unmoved and REFMAC may still add riding hydrogens. The coordinates that enter the next iteration are `{omit model name}_refined_added_{atom name}_stepNN.pdb`: those refined coordinates, with the new atom at the peak. The file `{omit model name}_reconstructed_final.pdb` is the REFMAC coordinate set of the last iteration, the one that inserts no atom.
 
-The same table is written when the run finishes, including a run that stops before every requested atom has been added. The files are `{omit model name}_reconstruction.csv` and `{omit model name}_reconstruction.xlsx` in the output directory. Each row is one iteration. The columns are the step, the final REFMAC R-factor and R-free, the atom added at the peak, its coordinates, its distance to the reference atom, the voxel density, and the note. A step that adds no atom leaves those cells blank. The last row of a completed count is the residual map. The CSV writes the precision shown under the viewer. The Excel file stores the numbers as numbers and displays that precision.
+The same table is written when the run finishes, including a run that stops before every requested atom has been added. The files are `{omit model name}_reconstruction.csv` and `{omit model name}_reconstruction.xlsx` in the output directory. Each row is one iteration. The columns are the step, the time that step took, the final REFMAC R-factor and R-free, the atom added at the peak, its coordinates, its distance to the reference atom, the voxel density, and the note. A step that adds no atom leaves those cells blank. The last row of a completed count is the residual map. The CSV writes the precision shown under the viewer. The Excel file stores the numbers as numbers and displays that precision.

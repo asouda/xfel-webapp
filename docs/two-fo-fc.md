@@ -35,7 +35,7 @@ The programs run in this order: `cif2mtz`, `mtzdump`, `fft` with `SCALE F1` set 
 
 If the high-resolution cutoff is finer than the `FWT` limit, the extra shells are not in the coefficient file and the log says so. The cutoff should be no finer than the `FWT` limit the map step prints. For `9z35` the structure was determined at 1.93 Å; follow the limit printed for the coefficient file you loaded.
 
-**5. Sharpen and transform.** Before the sum, `fft` rescales each amplitude:
+**5. Sharpen and transform.** Before the sum, each amplitude is rescaled:
 
 \[
 F_{\mathrm{used}} = F_{\mathrm{WT}}\, \exp\!\big(-\Delta B\, (\sin\theta/\lambda)^2\big).
@@ -60,9 +60,9 @@ LABIN F1=FWT PHI=PHWT
 SCALE F1 1.0 <ΔB>
 ```
 
-`<grid>` is the high-resolution cutoff while the FFT-grid switch is off. Turn the switch on and a smaller number replaces `<grid>` only. Points beyond `FWT` contribute zero amplitude, and the map name gains `_grid` and that limit. `SCALE F1 1.0 ΔB` is scale 1 and temperature factor \(\Delta B\).
+`<grid>` is the high-resolution cutoff while the FFT-grid switch is off. Turn the switch on and set a limit finer than `FWT`: `fft` is not run. The same sharpened coefficients, including the symmetry expansion `fft` would apply, are summed directly on a cube centered on the site. Points beyond `FWT` contribute zero amplitude, and the map name gains `_grid` and that limit. That cube is the extended map. `SCALE F1 1.0 ΔB` is scale 1 and temperature factor \(\Delta B\), applied to each reflection before the sum.
 
-**6. Cover the model.** The app pads the map by the extended map border (default 5 Å) around `9z35.pdb` and writes the extended CCP4 file. The sigma stays the value from `fft`.
+**6. Cover the model.** While the FFT-grid switch is off, the app pads the map by the extended map border (default 5 Å) around `9z35.pdb` and writes the extended CCP4 file. The sigma stays the value from `fft`. A finer custom grid skips this pad.
 
 **7. Export the site fragment.** Coot loads the extended map as a regular map. The difference-map flag is 0. It centres on `OEY` A601 and writes a clip of the chosen radius (default 10 Å). The Coot contour does not change the exported voxels.
 
@@ -120,7 +120,7 @@ The structure name is a short label in output file names. It does not have to be
 | --- | --- |
 | Sharpening \(\Delta B\) | \(-40\) boosts high resolution. \(0\) leaves `FWT` as deposited. More negative sharpens more |
 | Resolution source | Fourier shell. Explicit cutoffs show the two fields. The high-resolution cutoff should respect the `FWT` limit printed in the log |
-| Custom FFT grid for the final map | Off samples at that shell. On, a smaller number extends the `fft` grid with zero amplitude beyond `FWT` |
+| Custom FFT grid for the final map | Off samples at that shell with `fft`. On, a smaller number sums that finer grid directly, with zero amplitude beyond `FWT` |
 | PNG sigma levels | Contours of the sharpened map. `1.2` is a single envelope nearer the classical \(1\sigma\) view. The worked example uses \(2\) and \(3.5\) |
 | Viewer sigma minimum and maximum | Range of the one browser isosurface. Defaults are \(1\) and \(5\) for this workflow |
 | Surface | `mesh` is a wireframe. The worked example uses `solid` |

@@ -96,7 +96,7 @@ After the map exists, the workflows do the same three things, and then open the 
 
 ### Extend the map
 
-`fft` writes the map on the crystallographic grid. The app expands it so that it covers the coordinate file plus the extended map border, `MAP_BORDER_A` (default 5 Å), repeating the unit cell where the model lies outside. The sigma on that map stays the value from `fft`. The coordinate file is the light model, the refined omit model, or the single structure, depending on the workflow.
+`fft` writes the map on the crystallographic grid. The app expands it so that it covers the coordinate file plus the extended map border, `MAP_BORDER_A` (default 5 Å), repeating the unit cell where the model lies outside. The sigma on that map stays the value from `fft`. A custom FFT grid finer than the reflections skips `fft` and this padding: the map Coot reads is a cube summed directly around the site, with that same full-cell sigma. The coordinate file is the light model, the refined omit model, or the single structure, depending on the workflow.
 
 ### Clip a site fragment
 

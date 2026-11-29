@@ -6,6 +6,8 @@ import math
 import shutil
 from pathlib import Path
 
+import gemmi
+
 from xfel_web.ccp4 import (
     MAP_COLORS,
     NEG_COLORS,
@@ -23,7 +25,12 @@ from xfel_web.ccp4 import (
     residue_atom_names,
     residue_centroid,
 )
-from xfel_web.direct_map import direct_site_cube, parse_fft_sampling, whole_cell_exceeds_fft
+from xfel_web.direct_map import (
+    direct_site_cube,
+    parse_fft_sampling,
+    sampling_intervals,
+    whole_cell_exceeds_fft,
+)
 from xfel_web.restraints import (
     external_angle_keywords,
     external_dihedral_keywords,
@@ -121,11 +128,70 @@ def _sampling_grid(session: Ccp4Session, low: float, high: float, requested: flo
     if grid_high < high - 1e-4:
         suffix = "_grid" + f"{grid_high:.2f}".replace(".", "p")
         session.emit(
-            f"FFT sampling grid is the {grid_high:.3f} Å grid. "
+            f"The final map is sampled on the {grid_high:.3f} Å grid. "
             f"The coefficients stop at {high:.3f} Å, so reciprocal-space points "
-            f"from {high:.3f} to {grid_high:.3f} Å contribute zero amplitude."
+            f"from {high:.3f} to {grid_high:.3f} Å contribute zero amplitude. "
+            "That grid is summed directly. CCP4 fft is not run."
         )
     return grid_high, suffix
+
+
+def _finer_than_coefficients(grid_high: float, data_high: float) -> bool:
+    """True when a custom FFT grid is finer than the reflections."""
+    return grid_high < data_high - 1e-4
+
+
+def _write_direct_cube(
+    session,
+    *,
+    mtz: Path,
+    map_out: Path,
+    f_label: str,
+    phi_label: str,
+    low: float,
+    grid_high: float,
+    data_high: float,
+    center: tuple[float, float, float],
+    radius: float,
+    log_path: Path,
+    f2_label: str | None = None,
+    b_factor: float = 0.0,
+) -> dict:
+    """Sum the final map on a site cube and return the inputs for another cube."""
+    header = gemmi.read_mtz_file(str(mtz))
+    sampling = sampling_intervals(header.cell, grid_high, header.spacegroup)
+    session.emit("Whole-cell sampling (X Y Z): " + " ".join(str(n) for n in sampling))
+    note = (
+        f"The {grid_high:.3f} Å grid is finer than the {data_high:.3f} Å reflections, "
+        "so the density is summed directly on the site cube. CCP4 fft is not run."
+    )
+    text = direct_site_cube(
+        mtz,
+        map_out,
+        f_label,
+        phi_label,
+        low,
+        grid_high,
+        sampling,
+        center,
+        radius,
+        None,
+        emit=session.emit,
+        f2_label=f2_label,
+        b_factor=b_factor,
+        note=note,
+    )
+    log_path.write_text(text)
+    return {
+        "mtz": mtz,
+        "f": f_label,
+        "phi": phi_label,
+        "f2": f2_label,
+        "b_factor": float(b_factor),
+        "low": low,
+        "high": grid_high,
+        "sampling": sampling,
+    }
 
 
 def _cartesian_center(cfg: dict) -> tuple[float, float, float] | None:
@@ -156,7 +222,7 @@ def _additional_cube(session, cfg: dict, pdb_path: Path, extended_map: Path, dir
         f"{extended_map.stem}_{site['label']}_{site['chain']}{int(site['resi'])}_cube.ccp4"
     )
     session.emit(
-        "The whole-cell transform was replaced by a cube around the main site. "
+        "The final map is a cube around the main site. "
         f"The additional site is written as its own cube: {cube.name}"
     )
     text = direct_site_cube(
@@ -171,6 +237,8 @@ def _additional_cube(session, cfg: dict, pdb_path: Path, extended_map: Path, dir
         cfg["export_radius"],
         None,
         emit=session.emit,
+        f2_label=direct_cube.get("f2"),
+        b_factor=float(direct_cube.get("b_factor") or 0.0),
     )
     cube.with_suffix(".log").write_text(text)
     return cube
@@ -439,6 +507,7 @@ def run_fofo(cfg: dict, emit) -> dict:
     grid_high, grid_suffix = _sampling_grid(session, low, high, cfg.get("fft_dmin"))
     diff_map = out / f"{light_id}_minus_{dark_id}{grid_suffix}.ccp4"
     extended_map = out / f"{light_id}_minus_{dark_id}{grid_suffix}_extended.ccp4"
+    direct_cube = None
 
     if extended_map.is_file() and not cfg["recompute_map"]:
         session.emit(f"Reusing existing map: {extended_map}")
@@ -517,23 +586,40 @@ def run_fofo(cfg: dict, emit) -> dict:
                 f"SCALEIT overall R-factor = {rfac}  "
                 "(≲ 0.10–0.15 is typical for a usable isomorphous pair)"
             )
-        session.run_ccp4(
-            "fft",
-            [("hklin", scale_mtz), ("mapout", diff_map)],
-            (
-                f"RESOLUTION {low:.2f} {grid_high:.2f}\n"
-                "LABIN F1=F_LIGHT SIG1=SIGF_LIGHT F2=F_DARK SIG2=SIGF_DARK PHI=PHI_REF\n"
-                "END"
-            ),
-            out / f"fft_{light_id}_{dark_id}.log",
-        )
-        session.extend_around_model(
-            diff_map,
-            extended_map,
-            files["light_pdb"],
-            cfg["map_border"],
-            out / f"pad_{light_id}_{dark_id}.log",
-        )
+        if _finer_than_coefficients(grid_high, high):
+            center = residue_centroid(files["light_pdb"], cfg["site_chain"], cfg["site_resi"])
+            direct_cube = _write_direct_cube(
+                session,
+                mtz=scale_mtz,
+                map_out=extended_map,
+                f_label="F_LIGHT",
+                phi_label="PHI_REF",
+                f2_label="F_DARK",
+                low=low,
+                grid_high=grid_high,
+                data_high=high,
+                center=center,
+                radius=cfg["export_radius"],
+                log_path=out / f"direct_{light_id}_{dark_id}.log",
+            )
+        else:
+            session.run_ccp4(
+                "fft",
+                [("hklin", scale_mtz), ("mapout", diff_map)],
+                (
+                    f"RESOLUTION {low:.2f} {grid_high:.2f}\n"
+                    "LABIN F1=F_LIGHT SIG1=SIGF_LIGHT F2=F_DARK SIG2=SIGF_DARK PHI=PHI_REF\n"
+                    "END"
+                ),
+                out / f"fft_{light_id}_{dark_id}.log",
+            )
+            session.extend_around_model(
+                diff_map,
+                extended_map,
+                files["light_pdb"],
+                cfg["map_border"],
+                out / f"pad_{light_id}_{dark_id}.log",
+            )
         session.emit(f"Created: {extended_map}")
     session.emit(f"Interpretation: positive density is stronger in {light_id}; negative is stronger in {dark_id}.")
 
@@ -548,10 +634,13 @@ def run_fofo(cfg: dict, emit) -> dict:
         difference=True,
         recompute=cfg["recompute_fragment"],
     )
+    additional_source = extended_map
+    if direct_cube and cfg.get("additional_site"):
+        additional_source = _additional_cube(session, cfg, files["light_pdb"], extended_map, direct_cube)
     additional_fragment = _export_additional_fragment(
         session,
         cfg,
-        extended_map,
+        additional_source,
         files["light_pdb"],
         cfg["positive_levels"][0],
         True,
@@ -855,61 +944,73 @@ def run_refinement(cfg: dict, emit) -> dict:
         phdelwt_lab = session.pick_label(omit_labels, ["PHDELWT"], "PHDELWT")
         session.emit(f"REFMAC {omit_mtz.name}: Fo={fo_lab}, Fc={fc_lab}, map={delfwt_lab}/{phdelwt_lab}")
         fft_log = out / f"fft_{light_id}_DELFWT_{dark_id}.log"
-        try:
-            session.run_ccp4(
-                "fft",
-                [("hklin", omit_mtz), ("mapout", diff_map)],
-                (
-                    # The high limit sets the sampling grid as well as the coefficient
-                    # cutoff. A finer limit than the MTZ extends the reciprocal box;
-                    # missing reflections stay out of the sum and contribute zero.
-                    f"RESOLUTION {low:.2f} {grid_high:.2f}\n"
-                    f"LABIN F1={delfwt_lab} PHI={phdelwt_lab}\n"
-                    "END"
-                ),
-                fft_log,
+        center = explicit_center or residue_centroid(refined_pdb, cfg["site_chain"], cfg["site_resi"])
+        if _finer_than_coefficients(grid_high, high):
+            direct_cube = _write_direct_cube(
+                session,
+                mtz=omit_mtz,
+                map_out=extended_map,
+                f_label=delfwt_lab,
+                phi_label=phdelwt_lab,
+                low=low,
+                grid_high=grid_high,
+                data_high=high,
+                center=center,
+                radius=cfg["export_radius"],
+                log_path=out / f"direct_{light_id}_DELFWT_{dark_id}.log",
             )
-        except CommandFailed as exc:
-            text = "\n".join(exc.lines)
-            sampling = parse_fft_sampling(text)
-            # A product past 2^31-1 either stops in CCPALC or, once the wrapped
-            # length is positive, segfaults. Both mean the whole cell was never written.
-            if sampling is None or not whole_cell_exceeds_fft(sampling):
-                raise
-            if diff_map.is_file():
-                diff_map.unlink()
-            center = explicit_center or residue_centroid(refined_pdb, cfg["site_chain"], cfg["site_resi"])
-            direct_cube = {
-                "mtz": omit_mtz,
-                "f": delfwt_lab,
-                "phi": phdelwt_lab,
-                "low": low,
-                "high": grid_high,
-                "sampling": sampling,
-            }
-            direct_log = out / f"direct_{light_id}_DELFWT_{dark_id}.log"
-            text = direct_site_cube(
-                omit_mtz,
-                extended_map,
-                delfwt_lab,
-                phdelwt_lab,
-                low,
-                grid_high,
-                sampling,
-                center,
-                cfg["export_radius"],
-                None,
-                emit=session.emit,
-            )
-            direct_log.write_text(text)
         else:
-            session.extend_around_model(
-                diff_map,
-                extended_map,
-                refined_pdb,
-                cfg["map_border"],
-                out / f"pad_{light_id}_DELFWT_{dark_id}.log",
-            )
+            try:
+                session.run_ccp4(
+                    "fft",
+                    [("hklin", omit_mtz), ("mapout", diff_map)],
+                    (
+                        f"RESOLUTION {low:.2f} {grid_high:.2f}\n"
+                        f"LABIN F1={delfwt_lab} PHI={phdelwt_lab}\n"
+                        "END"
+                    ),
+                    fft_log,
+                )
+            except CommandFailed as exc:
+                text = "\n".join(exc.lines)
+                sampling = parse_fft_sampling(text)
+                # A product past 2^31-1 either stops in CCPALC or, once the wrapped
+                # length is positive, segfaults. Both mean the whole cell was never written.
+                if sampling is None or not whole_cell_exceeds_fft(sampling):
+                    raise
+                if diff_map.is_file():
+                    diff_map.unlink()
+                direct_cube = {
+                    "mtz": omit_mtz,
+                    "f": delfwt_lab,
+                    "phi": phdelwt_lab,
+                    "low": low,
+                    "high": grid_high,
+                    "sampling": sampling,
+                }
+                direct_log = out / f"direct_{light_id}_DELFWT_{dark_id}.log"
+                text = direct_site_cube(
+                    omit_mtz,
+                    extended_map,
+                    delfwt_lab,
+                    phdelwt_lab,
+                    low,
+                    grid_high,
+                    sampling,
+                    center,
+                    cfg["export_radius"],
+                    None,
+                    emit=session.emit,
+                )
+                direct_log.write_text(text)
+            else:
+                session.extend_around_model(
+                    diff_map,
+                    extended_map,
+                    refined_pdb,
+                    cfg["map_border"],
+                    out / f"pad_{light_id}_DELFWT_{dark_id}.log",
+                )
         session.emit(f"Created: {extended_map}")
         session.emit(f"Refined model ({int(cfg['refmac_ncyc'])} cycles): {refined_pdb}")
     session.emit(
@@ -1041,6 +1142,7 @@ def run_twofofc(cfg: dict, emit) -> dict:
     grid_high, grid_suffix = _sampling_grid(session, low, high, cfg.get("fft_dmin"))
     density_map = out / f"{pdb_id}_2fofc_{b_tag}{grid_suffix}.ccp4"
     extended_map = out / f"{pdb_id}_2fofc_{b_tag}{grid_suffix}_extended.ccp4"
+    direct_cube = None
 
     if extended_map.is_file() and not cfg["recompute_map"]:
         session.emit(f"Reusing existing map: {extended_map}")
@@ -1065,25 +1167,41 @@ def run_twofofc(cfg: dict, emit) -> dict:
             f"Sharpening: {fwt_lab} *= exp(-ΔB (sinθ/λ)^2) with ΔB = {cfg['delta_b']:.2f} Å^2"
         )
         session.emit(f"  amplitude multiplier at {high:.2f} Å = {factor:.3f}")
-        session.run_ccp4(
-            "fft",
-            [("hklin", val_mtz), ("mapout", density_map)],
-            (
-                f"TITLE {pdb_id} weighted 2mFo-DFc sharpened by dB={cfg['delta_b']:.2f}\n"
-                f"RESOLUTION {low:.2f} {grid_high:.2f}\n"
-                f"LABIN F1={fwt_lab} PHI={phwt_lab}\n"
-                f"SCALE F1 1.0 {cfg['delta_b']:.2f}\n"
-                "END"
-            ),
-            out / f"fft_{pdb_id}_2fofc_{b_tag}.log",
-        )
-        session.extend_around_model(
-            density_map,
-            extended_map,
-            files["pdb"],
-            cfg["map_border"],
-            out / f"pad_{pdb_id}_2fofc_{b_tag}.log",
-        )
+        if _finer_than_coefficients(grid_high, high):
+            direct_cube = _write_direct_cube(
+                session,
+                mtz=val_mtz,
+                map_out=extended_map,
+                f_label=fwt_lab,
+                phi_label=phwt_lab,
+                low=low,
+                grid_high=grid_high,
+                data_high=high,
+                center=centroid,
+                radius=cfg["export_radius"],
+                log_path=out / f"direct_{pdb_id}_2fofc_{b_tag}.log",
+                b_factor=float(cfg["delta_b"]),
+            )
+        else:
+            session.run_ccp4(
+                "fft",
+                [("hklin", val_mtz), ("mapout", density_map)],
+                (
+                    f"TITLE {pdb_id} weighted 2mFo-DFc sharpened by dB={cfg['delta_b']:.2f}\n"
+                    f"RESOLUTION {low:.2f} {grid_high:.2f}\n"
+                    f"LABIN F1={fwt_lab} PHI={phwt_lab}\n"
+                    f"SCALE F1 1.0 {cfg['delta_b']:.2f}\n"
+                    "END"
+                ),
+                out / f"fft_{pdb_id}_2fofc_{b_tag}.log",
+            )
+            session.extend_around_model(
+                density_map,
+                extended_map,
+                files["pdb"],
+                cfg["map_border"],
+                out / f"pad_{pdb_id}_2fofc_{b_tag}.log",
+            )
         session.emit(f"Created: {extended_map}")
     session.emit(
         f"Interpretation: blue mesh is sharpened 2mFo−DFc density for {pdb_id} "
@@ -1101,10 +1219,13 @@ def run_twofofc(cfg: dict, emit) -> dict:
         difference=False,
         recompute=cfg["recompute_fragment"],
     )
+    additional_source = extended_map
+    if direct_cube and cfg.get("additional_site"):
+        additional_source = _additional_cube(session, cfg, files["pdb"], extended_map, direct_cube)
     additional_fragment = _export_additional_fragment(
         session,
         cfg,
-        extended_map,
+        additional_source,
         files["pdb"],
         cfg["sigma_levels"][0],
         False,

@@ -119,7 +119,7 @@ RESOLUTION <low> <grid>
 LABIN F1=DELFWT PHI=PHDELWT
 ```
 
-`<grid>` is the high-resolution cutoff when the FFT-grid switch is off. Turn the switch on and a smaller number replaces `<grid>` only. `fft` takes the maximum Miller indices from `<grid>` and the cell, then samples the asymmetric unit at about one third of that spacing. Indices inside the extended box that are not in the MTZ are omitted from the sum, so their amplitude is zero. The coefficients that were measured are unchanged. When the grid is finer, the map name gains `_grid` and that limit, for example `_grid1p20`.
+`<grid>` is the high-resolution cutoff when the FFT-grid switch is off, and `fft` writes the asymmetric unit. Turn the switch on and set a limit finer than the reflections: `fft` is not run. The app sums the same series directly on a cube centered on the site, sampled at about one third of that finer spacing. Symmetry images and missing Friedel mates are expanded the way `fft` expands them. Points beyond the measured coefficients contribute zero. The cube is the extended map, written in P1 with the cell scaled so the crystallographic grid indices still fall on the model coordinates. The stored sigma is the full-cell root-mean-square of the coefficients. The map name gains `_grid` and that limit, for example `_grid0p20`.
 
 This is the sum
 
@@ -129,9 +129,9 @@ This is the sum
 
 Positive density is present in the `6w1v` observations and absent from the omit model. Negative density is placed by the model where the observations are weaker.
 
-When the whole-cell grid is too large for `fft` (the three sampling intervals no longer fit in its 32-bit allocator, so the program stops with `CCPALC: length <=0` or a segmentation fault), the app evaluates this sum only on a cube centered on the site. The cube is wide enough for the clip radius. Reflections beyond the measured coefficients still contribute nothing. The file is a P1 map of that cube: the cell edges are scaled with the grid so the crystallographic grid indices still fall on the model coordinates. The sigma stored on that cube is the full-cell root-mean-square of the coefficients.
+When the FFT-grid switch is off and the whole-cell grid is too large for `fft` (the three sampling intervals no longer fit in its 32-bit allocator, so the program stops with `CCPALC: length <=0` or a segmentation fault), the app evaluates this sum only on a cube centered on the site. The cube is wide enough for the clip radius. Reflections beyond the measured coefficients still contribute nothing. The file is a P1 map of that cube: the cell edges are scaled with the grid so the crystallographic grid indices still fall on the model coordinates. The sigma stored on that cube is the full-cell root-mean-square of the coefficients.
 
-**9. Cover the REFMAC model.** The app pads the map by the extended map border (default 5 Å) around the refined coordinate file and writes the extended CCP4 map. The sigma on that file stays the value from `fft`. A grid that `fft` cannot allocate skips this pad: the site cube is already the map Coot reads.
+**9. Cover the REFMAC model.** The app pads the map by the extended map border (default 5 Å) around the refined coordinate file and writes the extended CCP4 map. The sigma on that file stays the value from `fft`. A finer custom grid, and a grid that `fft` cannot allocate, skip this pad: the site cube is already the map Coot reads.
 
 **10. Export the site fragment.** Coot loads the extended map as a difference map and the REFMAC coordinates, centres on `OEX` A415, and writes a clip of the chosen radius (default 10 Å). The Coot contour does not change the exported voxels.
 

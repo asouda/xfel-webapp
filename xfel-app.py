@@ -26,6 +26,7 @@ from prepare_reconstruction_summary import parse_residues, prepare
 from xfel_web.forms import FormError, decompress_gzip, parse_job
 from xfel_web.interrupt import CalculationStopped, Interrupt, activate, deactivate
 from xfel_web.pipelines import RUNNERS
+from xfel_web.reconstruction import format_duration
 
 WEB_ROOT = Path(__file__).resolve().parent
 RUNTIME = WEB_ROOT / "runtime" / "jobs"
@@ -247,6 +248,7 @@ def _save_job(job: dict) -> None:
         "created": job["created"],
         "log_path": job["log_path"],
         "result": job.get("result"),
+        "elapsed": job.get("elapsed"),
     }
     _job_path(job["id"]).write_text(json.dumps(payload, indent=2) + "\n")
 
@@ -335,7 +337,12 @@ def _pause_job(job_id: str, partial: dict) -> None:
         if interrupt is not None:
             interrupt.check()
         return
+    waited_from = time.perf_counter()
     event.wait()
+    waited = time.perf_counter() - waited_from
+    with _JOBS_LOCK:
+        job = _JOBS[job_id]
+        job["paused"] = float(job.get("paused") or 0.0) + waited
     if interrupt is not None and interrupt.event.is_set():
         with _JOBS_LOCK:
             job = _JOBS[job_id]
@@ -368,6 +375,19 @@ def _execute(job_id: str) -> None:
         workflow = job["workflow"]
     log = _Log(Path(job["log_path"]))
     emit = _ReportingLog(log, interrupt)
+    started_at = time.perf_counter()
+
+    def elapsed_text() -> tuple[str, str]:
+        wall = time.perf_counter() - started_at
+        with _JOBS_LOCK:
+            paused = min(float(_JOBS[job_id].get("paused") or 0.0), wall)
+            _JOBS[job_id]["elapsed"] = format_duration(wall)
+            _save_job(_JOBS[job_id])
+        note = ""
+        if paused >= 1:
+            note = f" Of that, {format_duration(paused)} was spent paused for a map check."
+        return format_duration(wall), note
+
     token = activate(interrupt)
     try:
         try:
@@ -393,6 +413,7 @@ def _execute(job_id: str) -> None:
                     job["error"] = None
                     outcome = "succeeded"
                 _save_job(job)
+            duration, pause_note = elapsed_text()
             if outcome == "stopped":
                 log("")
                 log(
@@ -403,15 +424,22 @@ def _execute(job_id: str) -> None:
                 log("")
                 log("Finished.")
                 log(result["caption"])
+            log(f"Total time: {duration}.{pause_note}")
         except CalculationStopped:
+            duration, pause_note = elapsed_text()
             _mark_stopped(job, log)
+            log(f"Total time: {duration}.{pause_note}")
         except Exception as exc:
             if interrupt.event.is_set():
+                duration, pause_note = elapsed_text()
                 _mark_stopped(job, log)
+                log(f"Total time: {duration}.{pause_note}")
             else:
+                duration, pause_note = elapsed_text()
                 log("")
                 log(f"Failed: {exc}")
                 log(traceback.format_exc())
+                log(f"Total time: {duration}.{pause_note}")
                 with _JOBS_LOCK:
                     job["status"] = "failed"
                     job["error"] = str(exc)
@@ -653,6 +681,7 @@ def job_status(job_id: str):
             "offset": next_offset,
             "result": public_result,
             "steps": steps or None,
+            "elapsed": job.get("elapsed"),
         }
     )
 

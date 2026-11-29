@@ -31,6 +31,63 @@ _MAX_HKL_BOX = 80_000_000
 _FFT_GRID_LIMIT = 2**31 - 1
 
 
+def _largest_prime_factor(n: int) -> int:
+    value = abs(int(n))
+    factor = 1
+    while value % 2 == 0 and value > 1:
+        factor = 2
+        value //= 2
+    prime = 3
+    while prime * prime <= value:
+        while value % prime == 0:
+            factor = prime
+            value //= prime
+        prime += 2
+    if value > 1:
+        factor = value
+    return factor
+
+
+def _grid_axis(edge: float, dmin: float, step: int) -> int:
+    """Length near three samples per resolution element, legal for CCP4 fft."""
+    target = int(math.ceil(3.0 * edge / dmin - 1e-8))
+    hmax = int(round(edge / dmin))
+    # fft rejects a grid that is not strictly finer than the Shannon limit.
+    target = max(target, 2 * hmax + 2, step)
+    if target % step:
+        target += step - target % step
+    while _largest_prime_factor(target) > 19:
+        target += step
+    return target
+
+
+def sampling_intervals(
+    cell: gemmi.UnitCell,
+    dmin: float,
+    spacegroup: gemmi.SpaceGroup | None = None,
+) -> tuple[int, int, int]:
+    """Whole-cell sampling at about one third of ``dmin``.
+
+    This is the CCP4 ``GRID SAMPLE 3`` convention: the grid spacing is about
+    ``dmin / 3``. Each length is a multiple of the space-group grid factor and
+    has no prime factor above 19, which is the limit ``fft`` itself accepts.
+    Odd factors are doubled so every axis is even.
+    """
+    if dmin <= 0:
+        raise ValueError(f"Resolution must be positive, got {dmin}")
+    factors = [1, 1, 1]
+    if spacegroup is not None:
+        factors = [int(factor) for factor in spacegroup.operations().find_grid_factors()]
+    steps = []
+    for factor in factors:
+        step = factor if factor > 0 else 1
+        if step % 2:
+            step *= 2
+        steps.append(step)
+    edges = (cell.a, cell.b, cell.c)
+    return tuple(_grid_axis(edge, dmin, step) for edge, step in zip(edges, steps))
+
+
 def parse_fft_sampling(text: str) -> tuple[int, int, int] | None:
     """Crystallographic (nx, ny, nz) printed by ``fft`` before it permutes axes."""
     import re
@@ -70,7 +127,16 @@ def _unique_first(hkl: np.ndarray, coeff: np.ndarray) -> tuple[np.ndarray, np.nd
 
 
 def expand_coefficients(miller: np.ndarray, values: np.ndarray, spacegroup: gemmi.SpaceGroup):
-    """Symmetry-expand complex F, then add any missing Friedel mate as F*."""
+    """Expand unique complex F the way CCP4 ``fft`` does.
+
+    A symmetry operator ``x' = R x + t`` sends ``h`` to ``h R`` and multiplies
+    the coefficient by ``exp(-2πi h·t)``. The Hermitian mate ``F(-h) = F(h)*``
+    is then added when that index was not already produced. The first copy of
+    a repeated index is kept, so a centric reflection is not summed twice and
+    an observed Friedel mate wins over the generated conjugate. A centric
+    phase that is already the restricted value (0° or 180° for the
+    centric zones of P21 and P212121) agrees with ``fft``.
+    """
     miller = np.asarray(miller, dtype=np.float64)
     values = np.asarray(values, dtype=np.complex128)
     blocks_h = []
@@ -257,6 +323,39 @@ def _write_map(
     path.write_bytes(bytes(header) + symmetry + file_rho.tobytes(order="C"))
 
 
+def _complex_from_columns(
+    mtz: gemmi.Mtz,
+    f_label: str,
+    phi_label: str,
+    f2_label: str | None,
+    b_factor: float,
+    scale: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Complex coefficients in MTZ row order.
+
+    ``F * exp(i φ)`` with φ in degrees, the same convention as
+    ``Mtz.get_f_phi``. A second amplitude is subtracted before the phase
+    factor, which is the ``fft`` difference ``F1 - F2``. ``SCALE F1 scale B``
+    multiplies by ``scale * exp(-B / 4 d²)``.
+    """
+    miller = np.column_stack(
+        [
+            np.array(mtz.column_with_label("H"), dtype=np.int32),
+            np.array(mtz.column_with_label("K"), dtype=np.int32),
+            np.array(mtz.column_with_label("L"), dtype=np.int32),
+        ]
+    )
+    amplitude = np.array(mtz.column_with_label(f_label), dtype=np.float64)
+    if f2_label:
+        amplitude = amplitude - np.array(mtz.column_with_label(f2_label), dtype=np.float64)
+    phase = np.deg2rad(np.array(mtz.column_with_label(phi_label), dtype=np.float64))
+    values = amplitude * np.exp(1j * phase) * float(scale)
+    if b_factor:
+        spacing = np.asarray(mtz.cell.calculate_d_array(miller), dtype=np.float64)
+        values = values * np.exp(-float(b_factor) / (4.0 * spacing * spacing))
+    return miller, values
+
+
 def direct_site_cube(
     mtz_path: Path,
     map_out: Path,
@@ -269,6 +368,10 @@ def direct_site_cube(
     radius: float,
     extra_centers: list[tuple[float, float, float]] | None = None,
     emit=None,
+    f2_label: str | None = None,
+    b_factor: float = 0.0,
+    scale: float = 1.0,
+    note: str | None = None,
 ) -> str:
     """Write the fine-grid density in a cube centered on ``center``.
 
@@ -280,9 +383,7 @@ def direct_site_cube(
     implied by the coefficients, which is the sigma ``fft`` would store.
     """
     mtz = gemmi.read_mtz_file(str(mtz_path))
-    asu = mtz.get_f_phi(f_label, phi_label)
-    miller = np.array(asu.miller_array, dtype=np.int32)
-    values = np.array(asu.value_array, dtype=np.complex128)
+    miller, values = _complex_from_columns(mtz, f_label, phi_label, f2_label, b_factor, scale)
     finite = np.isfinite(values.real) & np.isfinite(values.imag)
     miller = miller[finite]
     values = values[finite]
@@ -308,8 +409,11 @@ def direct_site_cube(
             "Reduce the clip radius or use a coarser FFT grid resolution for a final map."
         )
     lines = [
-        "CCP4 fft cannot allocate this whole-cell grid, so the density is summed "
-        "directly on the site cube.",
+        note
+        or (
+            "CCP4 fft cannot allocate this whole-cell grid, so the density is summed "
+            "directly on the site cube."
+        ),
         f"Sampling intervals X Y Z: {nxyz[0]} {nxyz[1]} {nxyz[2]}",
         (
             f"Cube center {origin[0]:.2f} {origin[1]:.2f} {origin[2]:.2f} Å, "

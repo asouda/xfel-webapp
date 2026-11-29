@@ -1,4 +1,15 @@
 (() => {
+  const methodToggle = document.querySelector(".method-toggle");
+  const methodText = document.getElementById("method-text");
+  if (methodToggle && methodText) {
+    methodToggle.addEventListener("click", () => {
+      const open = methodToggle.getAttribute("aria-expanded") === "true";
+      methodToggle.setAttribute("aria-expanded", open ? "false" : "true");
+      methodToggle.textContent = open ? "Show" : "Hide";
+      methodText.hidden = open;
+    });
+  }
+
   const form = document.getElementById("job-form");
   if (!form) return;
   const errorBox = document.getElementById("form-error");
@@ -778,10 +789,15 @@
   function statusLabel(payload) {
     const step = Number(payload.step);
     const numbered = Number.isInteger(step) && step >= 1;
+    const withElapsed = (text) => (
+      payload.elapsed && (payload.status === "succeeded" || payload.status === "failed" || payload.status === "stopped")
+        ? `${text} in ${payload.elapsed}`
+        : text
+    );
     if (payload.status === "running" && numbered) return `Running step ${step}`;
     if (payload.status === "paused" && numbered) return `Paused for inspection after step ${step}`;
     if (payload.status === "stopping" && numbered) return `Stopping during step ${step}`;
-    if (payload.status === "stopped" && numbered) return `Stopped during step ${step}`;
+    if (payload.status === "stopped" && numbered) return withElapsed(`Stopped during step ${step}`);
     const labels = {
       queued: "Queued",
       running: "Running",
@@ -791,7 +807,7 @@
       succeeded: "Finished",
       failed: "Failed",
     };
-    return labels[payload.status] || payload.status;
+    return withElapsed(labels[payload.status] || payload.status);
   }
 
   function appendFile(role, path) {
@@ -903,6 +919,7 @@
     );
     const columns = [
       ["Step", ""],
+      ["Time", ""],
       ["R-factor", "num"],
       ["R-free", "num"],
       ["Added atom", ""],
@@ -926,6 +943,7 @@
     steps.forEach((step) => {
       const values = [
         [String(step.step), ""],
+        [step.time ? String(step.time) : dash, ""],
         [fixed(step.r_factor, 4), "num"],
         [fixed(step.r_free, 4), "num"],
         [step.atom ? String(step.atom) : dash, ""],

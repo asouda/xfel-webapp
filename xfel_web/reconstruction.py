@@ -12,6 +12,7 @@ import csv
 import math
 import re
 import shutil
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,19 @@ from xml.sax.saxutils import escape
 from xfel_web.ccp4 import _element_symbol
 from xfel_web.interrupt import check as check_stopped
 from xfel_web.peaks import DensityMap, choose_peak, spline_maximum_index
+
+def format_duration(seconds: float) -> str:
+    """A short clock reading, such as ``12.4 s`` or ``3 min 5 s``."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    whole = int(round(seconds))
+    minutes, secs = divmod(whole, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours} h {minutes} min {secs} s"
+    return f"{minutes} min {secs} s"
+
 
 WARN_DISTANCE_A = 1.0
 STOP_DISTANCE_A = 3.0
@@ -688,9 +702,11 @@ def _step_row(
     density: float | None = None,
     moved=None,
     note: str = "",
+    time: str = "",
 ) -> dict:
     return {
         "step": step,
+        "time": time,
         "r_factor": r_factor,
         "r_free": r_free,
         "atom": atom,
@@ -773,6 +789,7 @@ def _stamp_iteration_outputs(directory: Path, iteration: int, result: dict) -> d
 # kind is int, float, coords, or text. digits is the on-screen precision.
 _TABLE_COLUMNS = (
     ("Step", "step", "int", None),
+    ("Time", "time", "text", None),
     ("R-factor", "r_factor", "float", 4),
     ("R-free", "r_free", "float", 4),
     ("Added atom", "atom", "text", None),
@@ -1049,9 +1066,17 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
     result = None
     stop_reason = ""
 
+    def finish_step(log, started: float, paused: float, **kwargs) -> None:
+        taken = format_duration(max(0.0, time.perf_counter() - started - paused))
+        log(f"Step time: {taken}")
+        steps.append(_step_row(time=taken, **kwargs))
+        _publish_steps(steps, report_row)
+
     while len(added) < n_atoms:
         check_stopped()
         iteration += 1
+        step_started = time.perf_counter()
+        paused_seconds = 0.0
         if report_step is not None:
             report_step(iteration)
         iter_dir = output_dir / f"r-iteration-{iteration:02d}"
@@ -1127,14 +1152,23 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
                 )
                 if marker is not None and isinstance(shown.get("viewer"), dict):
                     shown["viewer"] = {**shown["viewer"], "voxel": marker}
+                held = time.perf_counter()
                 pause(shown)
+                paused_seconds += time.perf_counter() - held
                 log("Continuing.")
 
         if peak is None:
             stop_reason = "The clipped difference map has no finite density peak."
             log(f"Stopping: {stop_reason}")
-            steps.append(_step_row(iteration, r_factor, r_free, note=stop_reason))
-            _publish_steps(steps, report_row)
+            finish_step(
+                log,
+                step_started,
+                paused_seconds,
+                step=iteration,
+                r_factor=r_factor,
+                r_free=r_free,
+                note=stop_reason,
+            )
             break
 
         xyz = peak["xyz"]
@@ -1290,20 +1324,20 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
         write_cross_sections(peak["map"], xyz, sections, header=header)
         log(f"Density sections: {sections}")
         extras.append((f"Iteration {iteration} density sections", sections))
-        steps.append(
-            _step_row(
-                iteration,
-                r_factor,
-                r_free,
-                atom=placed_atom,
-                coordinates=placed_xyz,
-                distance=placed_distance,
-                density=peak["density"],
-                moved=placed_moved,
-                note=placed_note,
-            )
+        finish_step(
+            log,
+            step_started,
+            paused_seconds,
+            step=iteration,
+            r_factor=r_factor,
+            r_free=r_free,
+            atom=placed_atom,
+            coordinates=placed_xyz,
+            distance=placed_distance,
+            density=peak["density"],
+            moved=placed_moved,
+            note=placed_note,
         )
-        _publish_steps(steps, report_row)
         del peak
         if action != "added":
             break
@@ -1314,6 +1348,7 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
     if len(added) == n_atoms:
         check_stopped()
         iteration += 1
+        step_started = time.perf_counter()
         if report_step is not None:
             report_step(iteration)
         iter_dir = output_dir / f"r-iteration-{iteration:02d}"
@@ -1335,15 +1370,15 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
             omit_runner(step_cfg, log),
         )
         r_factor, r_free = read_refmac_rfactors(_refmac_log(iter_dir, step_cfg))
-        steps.append(
-            _step_row(
-                iteration,
-                r_factor,
-                r_free,
-                note="Residual map of the finished model.",
-            )
+        finish_step(
+            log,
+            step_started,
+            0.0,
+            step=iteration,
+            r_factor=r_factor,
+            r_free=r_free,
+            note="Residual map of the finished model.",
         )
-        _publish_steps(steps, report_row)
         stop_reason = f"Added all {n_atoms} requested atoms."
 
     refined = iter_dir / f"{cfg['dark_id']}_refined{_step_tag(iteration)}.pdb"

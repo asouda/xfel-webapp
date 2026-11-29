@@ -1,5 +1,6 @@
 """The site-cube Fourier sum matches CCP4 fft where both can run."""
 
+import math
 import struct
 import subprocess
 import tempfile
@@ -10,10 +11,12 @@ import gemmi
 import numpy as np
 
 from xfel_web.direct_map import (
+    _largest_prime_factor,
     _write_map,
     direct_site_cube,
     expand_coefficients,
     parse_fft_sampling,
+    sampling_intervals,
     synthesize_cube,
     whole_cell_exceeds_fft,
 )
@@ -38,6 +41,63 @@ def _map_array(path: Path) -> np.ndarray:
     count = nc * nr * ns
     data = np.frombuffer(raw, dtype="<f4", count=count, offset=1024 + nsymbt)
     return data.reshape(ns, nr, nc)
+
+
+def _write_labeled(path: Path, spacegroup: int, cell, labels, rows):
+    mtz = gemmi.Mtz()
+    mtz.spacegroup = gemmi.find_spacegroup_by_number(spacegroup)
+    mtz.cell = gemmi.UnitCell(*cell)
+    mtz.add_dataset("data")
+    for label, typ in labels:
+        mtz.add_column(label, typ)
+    mtz.set_data(np.asarray(rows, dtype=np.float32))
+    mtz.write_to_file(str(path))
+    return mtz
+
+
+def _run_fft(root: Path, mtz_path: Path, map_path: Path, keywords: str) -> None:
+    setup = Path("/Applications/ccp4-9/bin/ccp4.setup-sh")
+    script = f"""
+    set -eo pipefail
+    source {setup}
+    fft hklin {mtz_path} mapout {map_path} << 'EOF'
+    {keywords}
+    END
+    EOF
+    """
+    subprocess.run(
+        ["/bin/bash", "-c", script],
+        check=True,
+        cwd=root,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _cube_matches_whole(whole_path: Path, cube_path: Path) -> float:
+    """Largest absolute difference between a site cube and the same voxels of a whole-cell map."""
+    whole = _map_array(whole_path)
+    cube = _map_array(cube_path)
+    whole_header = whole_path.read_bytes()[:1024]
+    cube_header = cube_path.read_bytes()[:1024]
+    nxyz = struct.unpack_from("<3i", whole_header, 7 * 4)
+    whole_mapc, whole_mapr, whole_maps = struct.unpack_from("<3i", whole_header, 16 * 4)
+    nc, nr, ns = struct.unpack_from("<3i", cube_header, 0)
+    cstart, rstart, sstart = struct.unpack_from("<3i", cube_header, 4 * 4)
+    mapc, mapr, maps = struct.unpack_from("<3i", cube_header, 16 * 4)
+    sections = np.arange(ns)[:, None, None]
+    rows = np.arange(nr)[None, :, None]
+    columns = np.arange(nc)[None, None, :]
+    crystal = np.empty((3, ns, nr, nc), dtype=np.int32)
+    crystal[maps - 1] = sstart + sections
+    crystal[mapr - 1] = rstart + rows
+    crystal[mapc - 1] = cstart + columns
+    picked = whole[
+        crystal[whole_maps - 1] % nxyz[whole_maps - 1],
+        crystal[whole_mapr - 1] % nxyz[whole_mapr - 1],
+        crystal[whole_mapc - 1] % nxyz[whole_mapc - 1],
+    ]
+    return float(np.max(np.abs(picked - cube)))
 
 
 def _brute(hkl, coeff, nxyz, bounds, volume):
@@ -155,11 +215,8 @@ class DirectMapTests(unittest.TestCase):
                 (8.0, 10.0, 12.0),
                 4.0,
             )
-            whole = _map_array(map_path)
-            cube = _map_array(cube_path)
             cube_header = cube_path.read_bytes()[:1024]
             nc, nr, ns = struct.unpack_from("<3i", cube_header, 0)
-            cstart, rstart, sstart = struct.unpack_from("<3i", cube_header, 4 * 4)
             mapc, mapr, maps = struct.unpack_from("<3i", cube_header, 16 * 4)
             # sg 19 fft stores sections along Z, rows along X, columns along Y.
             # The cube keeps that axis order. Its header sampling is the cube,
@@ -178,25 +235,106 @@ class DirectMapTests(unittest.TestCase):
                     cell[axis] / nxyz[axis],
                     places=5,
                 )
-            ix = round(8.0 / cell[0] * nxyz[0])
-            iy = round(10.0 / cell[1] * nxyz[1])
-            iz = round(12.0 / cell[2] * nxyz[2])
-            file_index = {
-                mapc: (iy - cstart, nc),
-                mapr: (ix - rstart, nr),
-                maps: (iz - sstart, ns),
-            }
-            # whole and cube are both [section, row, column] = [iz, ix, iy]
-            self.assertAlmostEqual(
-                float(whole[iz, ix, iy]),
-                float(cube[file_index[maps][0], file_index[mapr][0], file_index[mapc][0]]),
-                places=5,
-            )
+            # Every voxel of the cube, including symmetry images of (3,4,5).
+            self.assertLess(_cube_matches_whole(map_path, cube_path), 1e-5)
             arms = struct.unpack_from("<f", cube_header, 54 * 4)[0]
             self.assertGreater(arms, 0)
             self.assertLess(nc * nr * ns, struct.unpack_from("<3i", header, 0)[0]
                             * struct.unpack_from("<3i", header, 0)[1]
                             * struct.unpack_from("<3i", header, 0)[2])
+
+    def test_sampling_follows_sample_3_and_the_space_group(self):
+        cell = gemmi.UnitCell(40, 50, 60, 90, 90, 90)
+        p212121 = gemmi.find_spacegroup_by_number(19)
+        grid = sampling_intervals(cell, 3.0, p212121)
+        for length, edge in zip(grid, (cell.a, cell.b, cell.c)):
+            self.assertEqual(length % 2, 0)
+            self.assertLessEqual(_largest_prime_factor(length), 19)
+            self.assertGreaterEqual(length, 2 * int(round(edge / 3.0)) + 2)
+            self.assertGreaterEqual(length, math.ceil(3.0 * edge / 3.0 - 1e-8))
+        p1 = sampling_intervals(cell, 3.0, gemmi.find_spacegroup_by_number(1))
+        for length in p1:
+            self.assertEqual(length % 2, 0)
+            self.assertLessEqual(_largest_prime_factor(length), 19)
+
+    def test_expansion_applies_every_operator_then_friedel(self):
+        spacegroup = gemmi.find_spacegroup_by_number(19)
+        miller = np.array([[3, 4, 5], [1, 0, 2]], dtype=np.float64)
+        values = np.array(
+            [80 * np.exp(1j * np.deg2rad(25.0)), 12 * np.exp(1j * np.deg2rad(-40.0))],
+            dtype=np.complex128,
+        )
+        expected: dict[tuple[int, int, int], complex] = {}
+        for h, value in zip(miller, values):
+            for op in spacegroup.operations():
+                matrix = np.array(op.float_seitz(), dtype=np.float64)
+                image = tuple(int(index) for index in np.rint(h @ matrix[:3, :3]))
+                phased = value * np.exp(-2j * np.pi * float(h @ matrix[:3, 3]))
+                expected.setdefault(image, phased)
+        for index, value in list(expected.items()):
+            expected.setdefault(tuple(-part for part in index), np.conjugate(value))
+        expected.pop((0, 0, 0), None)
+        hkl, coeff = expand_coefficients(miller, values, spacegroup)
+        got = {tuple(int(part) for part in row): complex(value) for row, value in zip(hkl, coeff)}
+        self.assertEqual(set(got), set(expected))
+        for index, value in expected.items():
+            self.assertAlmostEqual(got[index].real, value.real, places=8)
+            self.assertAlmostEqual(got[index].imag, value.imag, places=8)
+        # (1, 0, 2) is special in P212121: a symmetry image is also its Friedel
+        # mate, so that index is stored once rather than twice.
+        self.assertLess(len(got), 8 * len(miller))
+
+    def test_p21_difference_and_sharpening_match_fft(self):
+        setup = Path("/Applications/ccp4-9/bin/ccp4.setup-sh")
+        if not setup.is_file():
+            self.skipTest("CCP4 fft is not installed")
+        cell = (30, 40, 50, 90, 90, 90)
+        center = (6.0, 8.0, 10.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mtz_path = root / "p21.mtz"
+            labels = (
+                ("H", "H"), ("K", "H"), ("L", "H"),
+                ("F1", "F"), ("SIG1", "Q"), ("F2", "F"), ("SIG2", "Q"), ("PHI", "P"),
+            )
+            _write_labeled(
+                mtz_path,
+                4,
+                cell,
+                labels,
+                [
+                    # (3, 0, 2) is centric in P21. Its phase is the restricted value.
+                    [3, 0, 2, 18.0, 1.0, 4.0, 1.0, 180.0],
+                    [2, 1, 3, 40.0, 1.0, 15.0, 1.0, 20.0],
+                    [1, 2, -1, 25.0, 1.0, 30.0, 1.0, -55.0],
+                ],
+            )
+            whole = root / "diff.ccp4"
+            _run_fft(
+                root,
+                mtz_path,
+                whole,
+                "RESOLUTION 40 2\nLABIN F1=F1 SIG1=SIG1 F2=F2 SIG2=SIG2 PHI=PHI",
+            )
+            nxyz = struct.unpack_from("<3i", whole.read_bytes()[:1024], 7 * 4)
+            cube = root / "diff_cube.ccp4"
+            direct_site_cube(
+                mtz_path, cube, "F1", "PHI", 40, 2, nxyz, center, 3.0, f2_label="F2",
+            )
+            self.assertLess(_cube_matches_whole(whole, cube), 1e-5)
+
+            sharpened = root / "sharp.ccp4"
+            _run_fft(
+                root,
+                mtz_path,
+                sharpened,
+                "RESOLUTION 40 2\nLABIN F1=F1 PHI=PHI\nSCALE F1 1.0 -12",
+            )
+            sharp_cube = root / "sharp_cube.ccp4"
+            direct_site_cube(
+                mtz_path, sharp_cube, "F1", "PHI", 40, 2, nxyz, center, 3.0, b_factor=-12.0,
+            )
+            self.assertLess(_cube_matches_whole(sharpened, sharp_cube), 1e-5)
 
     def test_coot_places_the_cube_on_the_model_coordinate(self):
         coot = Path("/Applications/ccp4-9/bin/coot")
