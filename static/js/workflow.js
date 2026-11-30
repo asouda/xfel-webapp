@@ -786,18 +786,33 @@
     window.setTimeout(() => poll(id, payload.offset, generation), 1500);
   }
 
+  function stepText(step, site) {
+    if (step === "final") return "final";
+    const number = Number(step);
+    if (!Number.isInteger(number) || number < 1) return "";
+    if (site === null || site === undefined || site === "") return String(number);
+    const siteNumber = Number(site);
+    if (!Number.isInteger(siteNumber) || siteNumber < 0) return String(number);
+    return `${siteNumber}-${String(number).padStart(2, "0")}`;
+  }
+
   function statusLabel(payload) {
-    const step = Number(payload.step);
-    const numbered = Number.isInteger(step) && step >= 1;
     const withElapsed = (text) => (
       payload.elapsed && (payload.status === "succeeded" || payload.status === "failed" || payload.status === "stopped")
         ? `${text} in ${payload.elapsed}`
         : text
     );
-    if (payload.status === "running" && numbered) return `Running step ${step}`;
-    if (payload.status === "paused" && numbered) return `Paused for inspection after step ${step}`;
-    if (payload.status === "stopping" && numbered) return `Stopping during step ${step}`;
-    if (payload.status === "stopped" && numbered) return withElapsed(`Stopped during step ${step}`);
+    if (payload.step === "final") {
+      if (payload.status === "running") return "Running the final refinement";
+      if (payload.status === "paused") return "Paused for inspection after the final refinement";
+      if (payload.status === "stopping") return "Stopping during the final refinement";
+      if (payload.status === "stopped") return withElapsed("Stopped during the final refinement");
+    }
+    const label = stepText(payload.step, payload.site);
+    if (payload.status === "running" && label) return `Running step ${label}`;
+    if (payload.status === "paused" && label) return `Paused for inspection after step ${label}`;
+    if (payload.status === "stopping" && label) return `Stopping during step ${label}`;
+    if (payload.status === "stopped" && label) return withElapsed(`Stopped during step ${label}`);
     const labels = {
       queued: "Queued",
       running: "Running",
@@ -822,10 +837,12 @@
 
   function setViewerTitle(data) {
     if (!viewerTitle) return;
-    const step = Number(data && data.iteration);
-    viewerTitle.textContent = Number.isInteger(step) && step >= 1
-      ? `Reconstruction Step: ${step}`
-      : viewerTitleDefault;
+    if (data && data.final_refinement) {
+      viewerTitle.textContent = "Final refinement";
+      return;
+    }
+    const label = stepText(data && data.iteration, data && data.site);
+    viewerTitle.textContent = label ? `Reconstruction Step: ${label}` : viewerTitleDefault;
   }
 
   let shownStepCount = 0;
@@ -942,7 +959,7 @@
     const tbody = document.createElement("tbody");
     steps.forEach((step) => {
       const values = [
-        [String(step.step), ""],
+        [step.step_label || stepText(step.step, step.site) || String(step.step), ""],
         [step.time ? String(step.time) : dash, ""],
         [fixed(step.r_factor, 4), "num"],
         [fixed(step.r_free, 4), "num"],
@@ -980,11 +997,12 @@
     if (Array.isArray(data.steps) && data.steps.length) showReconstructionSteps(data.steps);
     if (data.viewer && data.viewer.voxel && data.iteration != null) {
       data.viewer.voxel.step = data.iteration;
+      if (data.site !== null && data.site !== undefined) data.viewer.voxel.site = data.site;
     }
     baseScene = data.viewer;
-    activeSiteId = "main";
+    activeSiteId = Number(data.site) === 1 && baseScene && baseScene.additional ? "additional" : "main";
     syncSiteSwitch();
-    loadViewer(sceneForSite("main"));
+    loadViewer(sceneForSite(activeSiteId));
     fileList.replaceChildren();
     const rows = [
       ["Output directory", data.output_dir],
@@ -1623,9 +1641,9 @@
     voxelComponent = stage.addComponentFromObject(shape);
     voxelComponent.addRepresentation("buffer");
     const distance = Number(voxel.distance);
-    const step = Number(voxel.step);
     if (!voxelNote || !voxel.atom || !voxel.residue || !Number.isFinite(distance)) return;
-    const prefix = Number.isInteger(step) && step >= 1 ? `Step ${step}: ` : "";
+    const label = stepText(voxel.step, voxel.site);
+    const prefix = label ? `Step ${label}: ` : "";
     voxelNote.textContent = `${prefix}The closest reference atom (${voxel.atom}, ${voxel.residue}) is ${distance.toFixed(2)} Å from the voxel`;
     voxelNote.hidden = false;
   }
@@ -2452,7 +2470,7 @@
       bonds: [],
       distances: [],
       light_bonds: alt.light_bonds || null,
-      voxel: null,
+      voxel: baseScene.voxel || null,
     };
   }
 

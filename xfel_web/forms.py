@@ -88,15 +88,38 @@ def _protein_harmonic(form, refine: bool) -> tuple[bool, float]:
     return True, _harmonic_protein_sigma(form)
 
 
-def _candidate_atoms(form) -> str:
+def _candidate_atoms(form, name: str = "candidate_atoms", label: str = "Atoms eligible for placement") -> str:
     """Which reference atoms may be placed on an omit-map peak."""
-    value = _text(form, "candidate_atoms") or "missing"
+    value = _text(form, name) or "missing"
     if value not in {"missing", "all"}:
         raise FormError(
-            "Atoms eligible for placement must be the heavy atoms absent from the omit model, "
+            f"{label} must be the heavy atoms absent from the omit model, "
             "or every heavy atom in the reference model."
         )
     return value
+
+
+def _reconstruction_counts(
+    form,
+    *,
+    count_name: str,
+    cutoff_name: str,
+    atoms_name: str,
+    site: str = "",
+) -> tuple[int, float, str]:
+    """Atom count, density cutoff, and eligible-atom choice for one site."""
+    count_label = f"{site} number of atoms to reconstruct" if site else "Number of atoms to reconstruct"
+    cutoff_label = f"{site} density cutoff" if site else "Density cutoff"
+    atoms_label = f"{site} atoms eligible for placement" if site else "Atoms eligible for placement"
+    n_atoms = _int(form, count_name, count_label)
+    if n_atoms < 1:
+        subject = count_label[0].upper() + count_label[1:]
+        raise FormError(f"{subject} must be at least 1.")
+    density_cutoff = _float(form, cutoff_name, cutoff_label)
+    if not math.isfinite(density_cutoff):
+        subject = cutoff_label[0].upper() + cutoff_label[1:]
+        raise FormError(f"{subject} must be a finite number.")
+    return n_atoms, density_cutoff, _candidate_atoms(form, atoms_name, atoms_label)
 
 
 def _odd_neighborhood(form) -> int:
@@ -402,8 +425,36 @@ def parse_exclude_restraints(text: str) -> list[tuple[str, int, tuple[str, ...]]
     return specs
 
 
+def _is_sigma_token(token: str) -> bool:
+    """A decimal number, or an integer of more than one digit, is a sigma.
+
+    A single letter or digit stays available as an altloc, so ``B`` and ``1``
+    name an altloc and a sigma is written ``0.03`` or ``1.0``.
+    """
+    return bool(re.fullmatch(r"[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d{2,}", token))
+
+
+def _positive_sigma_token(token: str, line_no: int) -> float:
+    try:
+        value = float(token)
+    except ValueError as exc:
+        raise FormError(
+            f"Harmonic-atom line {line_no}: sigma must be a positive number, such as 0.03."
+        ) from exc
+    if not math.isfinite(value) or value <= 0:
+        raise FormError(
+            f"Harmonic-atom line {line_no}: sigma must be a positive number, such as 0.03."
+        )
+    return value
+
+
 def parse_harmonic_atoms(text: str) -> list[dict]:
-    """Lines of ``chain residue atom``, with an optional altloc."""
+    """Lines of ``chain residue atom``, with an optional altloc and sigma.
+
+    ``A 416 MN1`` uses the default sigma. ``A 416 MN1 0.03`` sets the sigma.
+    ``A 416 O5 B`` names an altloc, and ``A 416 O5 B 0.05`` names both.
+    A repeated atom is ignored.
+    """
     atoms = []
     seen: set[tuple] = set()
     for line_no, raw in enumerate(text.splitlines(), start=1):
@@ -411,10 +462,10 @@ def parse_harmonic_atoms(text: str) -> list[dict]:
         if not line or line.startswith("#"):
             continue
         parts = line.replace(",", " ").split()
-        if len(parts) not in {3, 4}:
+        if len(parts) not in {3, 4, 5}:
             raise FormError(
                 f"Harmonic-atom line {line_no} should be 'chain residue atom', "
-                "for example 'A 416 MN1' or 'A 416 O5 B'."
+                "optionally followed by a sigma, for example 'A 416 MN1' or 'A 416 MN1 0.03'."
             )
         chain, resi_text, name, *rest = parts
         if len(chain) != 1 or not chain.isalnum():
@@ -431,10 +482,24 @@ def parse_harmonic_atoms(text: str) -> list[dict]:
             raise FormError(
                 f"Harmonic-atom line {line_no}: atom {name!r} is not a PDB atom name."
             )
-        alt = rest[0] if rest else ""
+        alt = ""
+        sigma = None
+        if len(rest) == 1:
+            if _is_sigma_token(rest[0]):
+                sigma = _positive_sigma_token(rest[0], line_no)
+            else:
+                alt = rest[0]
+        elif len(rest) == 2:
+            alt = rest[0]
+            if not _is_sigma_token(rest[1]):
+                raise FormError(
+                    f"Harmonic-atom line {line_no}: sigma must be a positive number, such as 0.03."
+                )
+            sigma = _positive_sigma_token(rest[1], line_no)
         if alt and (len(alt) != 1 or not alt.isalnum()):
             raise FormError(
-                f"Harmonic-atom line {line_no}: altloc must be a single letter or digit."
+                f"Harmonic-atom line {line_no}: altloc must be a single letter or digit, "
+                "or the fourth field must be a sigma such as 0.03."
             )
         atom = {
             "chain": chain,
@@ -443,6 +508,8 @@ def parse_harmonic_atoms(text: str) -> list[dict]:
             "alt": alt.upper(),
             "icode": "",
         }
+        if sigma is not None:
+            atom["sigma"] = sigma
         key = (atom["chain"], atom["resi"], atom["name"], atom["alt"])
         if key in seen:
             continue
@@ -459,6 +526,25 @@ def _specified_harmonic(form, refine: bool) -> tuple[list[dict], float]:
     if not atoms:
         raise FormError("Harmonic restraints need at least one atom, such as 'A 416 MN1'.")
     return atoms, _harmonic_sigma(form)
+
+
+def _position_harmonics(form, refine: bool) -> tuple[bool, list[dict], float]:
+    """Specified harmonic atoms for the reconstruction form.
+
+    The switch is read only while REFMAC refinement is on. Off keeps the
+    default sigma of 0.03 Å and applies nothing. A line without a sigma uses
+    that default. A sigma on the line replaces it for that atom.
+    """
+    if not refine or not _flag(form, "use_harmonic_positions"):
+        return False, [], 0.03
+    atoms = parse_harmonic_atoms(_text(form, "harmonic_position_lines"))
+    if not atoms:
+        raise FormError("Harmonic restraints need at least one atom, such as 'A 416 MN1'.")
+    raw = _text(form, "harmonic_position_sigma")
+    sigma = 0.03 if not raw else _float(form, "harmonic_position_sigma", "Harmonic sigma")
+    if sigma <= 0:
+        raise FormError("Harmonic sigma must be positive.")
+    return True, atoms, sigma
 
 
 def _restraint_block(form, flag: str, parser, field_names: tuple[str, ...], sigma_name: str, sigma_label: str, default_sigma: float):
@@ -716,6 +802,30 @@ def _initial_refmac_cycles(form, refine: bool, step_cycles: int) -> int:
     return cycles
 
 
+def _final_refmac_cycles(form, refine: bool, step_cycles: int) -> int:
+    """Cycles for the model after every selected site has been reconstructed.
+
+    A blank field follows the reconstruction-step count. The field is read
+    only while REFMAC refinement is on. Off means zero cycles, which keeps
+    the model from the last reconstruction step.
+    """
+    if not refine:
+        return 0
+    if not _text(form, "final_refmac_ncyc"):
+        return step_cycles
+    cycles = _int(
+        form,
+        "final_refmac_ncyc",
+        "Number of refinement cycles for the final reconstructed model",
+    )
+    if cycles < 0:
+        raise FormError(
+            "Number of refinement cycles for the final reconstructed model cannot be negative. "
+            "Use 0 to keep the model from the last reconstruction step."
+        )
+    return cycles
+
+
 def _common(form, project: Path) -> dict:
     output_dir = resolve_output_dir(_text(form, "output_dir"), project)
     ccp4_root = Path(_text(form, "ccp4_root") or "/Applications/ccp4-9").expanduser()
@@ -847,12 +957,26 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
     elif workflow == "reconstruct":
         positive, negative = _difference_levels(form)
         cycles, bref, refi_type, refine = _refmac_settings(form)
-        n_atoms = _int(form, "n_atoms", "Number of atoms to reconstruct")
-        if n_atoms < 1:
-            raise FormError("Number of atoms to reconstruct must be at least 1.")
-        density_cutoff = _float(form, "density_cutoff", "Density cutoff")
-        if not math.isfinite(density_cutoff):
-            raise FormError("Density cutoff must be a finite number.")
+        n_atoms, density_cutoff, candidate_atoms = _reconstruction_counts(
+            form,
+            count_name="n_atoms",
+            cutoff_name="density_cutoff",
+            atoms_name="candidate_atoms",
+        )
+        additional_reconstruction = None
+        if cfg.get("additional_site") and _flag(form, "reconstruct_additional_site"):
+            alt_count, alt_cutoff, alt_atoms = _reconstruction_counts(
+                form,
+                count_name="alt_n_atoms",
+                cutoff_name="alt_density_cutoff",
+                atoms_name="alt_candidate_atoms",
+                site="Additional site",
+            )
+            additional_reconstruction = {
+                "n_atoms": alt_count,
+                "density_cutoff": alt_cutoff,
+                "candidate_atoms": alt_atoms,
+            }
         n_check = _int(form, "n_check_map", "Map check interval")
         if n_check < 0:
             raise FormError("Map check interval cannot be negative. Use 0 to show only the final model.")
@@ -867,6 +991,7 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
         center_mode, center_xyz = _map_center(form)
         custom_dictionary = _custom_dictionary(form, files, output_dir, project) if refine else None
         harmonic_added = refine and _flag(form, "harmonic_added")
+        harmonic_positions, harmonic_position_atoms, harmonic_position_sigma = _position_harmonics(form, refine)
         harmonic_protein, harmonic_protein_sigma = _protein_harmonic(form, refine)
         exclude_restraints = _exclude_restraints(form, refine)
         restore_links = _flag(form, "restore_links")
@@ -880,6 +1005,7 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
                 "light_id": _identifier(form, "light_id", "Observed-data name"),
                 "refmac_ncyc": cycles,
                 "initial_refmac_ncyc": _initial_refmac_cycles(form, refine, cycles),
+                "final_refmac_ncyc": _final_refmac_cycles(form, refine, cycles),
                 "refmac_bref": bref,
                 "refmac_type": refi_type,
                 "map_center": center_mode,
@@ -896,12 +1022,17 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
                 "negative_levels": negative,
                 "n_atoms": n_atoms,
                 "restore_links": restore_links,
+                "update_link_distances": restore_links and _flag(form, "update_link_distances"),
                 "link_records": _link_record_file(form, files, output_dir, project),
                 "density_cutoff": density_cutoff,
                 "n_check_map": n_check,
-                "candidate_atoms": _candidate_atoms(form),
+                "candidate_atoms": candidate_atoms,
+                "additional_reconstruction": additional_reconstruction,
                 "harmonic_added": harmonic_added,
                 "harmonic_sigma": _harmonic_sigma(form) if harmonic_added else 0.1,
+                "harmonic_positions": harmonic_positions,
+                "harmonic_position_atoms": harmonic_position_atoms,
+                "harmonic_position_sigma": harmonic_position_sigma,
                 "harmonic_protein": harmonic_protein,
                 "harmonic_protein_sigma": harmonic_protein_sigma,
                 "neighborhood_size": _odd_neighborhood(form),

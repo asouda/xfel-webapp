@@ -23,6 +23,7 @@ from xfel_web.peaks import DensityMap
 from xfel_web.reconstruction import (
     _section_directions,
     apply_link_records,
+    update_site_link_distances,
     closest_atom,
     describe_atom,
     insert_atom_record,
@@ -38,6 +39,26 @@ from xfel_web.reconstruction import (
     format_duration,
     write_reconstruction_table,
 )
+
+
+def _link_line(
+    name1, res1, name2, res2, distance,
+    resname1="OEX", resname2="OEX", chain1="A", chain2="A", sym1="1555", sym2="1555",
+):
+    line = [" "] * 78
+    line[0:6] = list("LINK  ")
+    line[12:16] = list(f"{name1:>4}"[:4])
+    line[17:20] = list(f"{resname1:>3}"[:3])
+    line[21] = chain1
+    line[22:26] = list(f"{res1:4d}")
+    line[42:46] = list(f"{name2:>4}"[:4])
+    line[47:50] = list(f"{resname2:>3}"[:3])
+    line[51] = chain2
+    line[52:56] = list(f"{res2:4d}")
+    line[58:65] = list(f"{sym1:>7}"[:7])
+    line[66:73] = list(f"{sym2:>7}"[:7])
+    line[73:78] = list(f"{distance:5.2f}"[:5])
+    return "".join(line)
 
 
 def _pdb_line(serial, name, x, y, z, element, resname="OEX", resi=416, alt=" "):
@@ -66,10 +87,14 @@ def _write_map(path: Path, grid: gemmi.FloatGrid) -> None:
 
 
 def _spike_map(path: Path) -> None:
+    _spike_at(path, 8, 8, 8)
+
+
+def _spike_at(path: Path, i: int, j: int, k: int) -> None:
     grid = gemmi.FloatGrid(16, 16, 16)
     grid.set_unit_cell(gemmi.UnitCell(32, 32, 32, 90, 90, 90))
     grid.spacegroup = gemmi.SpaceGroup("P 1")
-    grid.set_value(8, 8, 8, 5.0)
+    grid.set_value(i, j, k, 5.0)
     _write_map(path, grid)
 
 
@@ -120,6 +145,18 @@ class HarmonicTests(unittest.TestCase):
         )
         self.assertEqual(text, "exte harm chain A residue 416 atom O5 altcode B sigma 0.100")
         self.assertEqual(external_harmonic_keywords([], 0.1), "")
+        mixed = external_harmonic_keywords(
+            [
+                {"chain": "A", "resi": 416, "name": "MN1", "sigma": 0.03},
+                {"chain": "A", "resi": 189, "name": "O5"},
+            ],
+            0.1,
+        )
+        self.assertEqual(
+            mixed,
+            "exte harm chain A residue 416 atom MN1 sigma 0.030\n"
+            "exte harm chain A residue 189 atom O5 sigma 0.100",
+        )
 
     def test_protein_atoms_outside_the_site_are_restrained_in_every_chain(self):
         cfg = {
@@ -476,11 +513,17 @@ class LoopTests(unittest.TestCase):
         calls=None,
         restore_links=None,
         link_records=None,
+        update_link_distances=False,
         drop_links=False,
         extra_refined_lines=(),
         refmac_ncyc=0,
         initial_refmac_ncyc=None,
+        final_refmac_ncyc=None,
+        harmonic_positions=None,
         cycle_counts=None,
+        additional_reconstruction=None,
+        additional_site=False,
+        alt_source=None,
     ):
         source = root / "spike.ccp4"
         _spike_map(source)
@@ -535,7 +578,7 @@ class LoopTests(unittest.TestCase):
             calls.append(Path(cfg["files"]["dark_pdb"]).read_text())
             self.last_harmonics.append(cfg.get("harmonic_atoms"))
             self.render_flags.append(bool(cfg.get("render_png")))
-            return {
+            payload = {
                 "caption": "omit caption",
                 "figure": str(dest),
                 "final_map": str(dest),
@@ -545,6 +588,11 @@ class LoopTests(unittest.TestCase):
                 "files": [],
                 "viewer": {"model": str(cfg["files"]["dark_pdb"]), "map": str(dest)},
             }
+            if cfg.get("additional_site"):
+                alt = Path(cfg["output_dir"]) / "additional.ccp4"
+                shutil.copy2(alt_source if alt_source is not None else source, alt)
+                payload["additional_fragment"] = str(alt)
+            return payload
 
         logs = []
         self.last_harmonics = []
@@ -567,10 +615,31 @@ class LoopTests(unittest.TestCase):
         }
         if initial_refmac_ncyc is not None:
             job["initial_refmac_ncyc"] = initial_refmac_ncyc
+        if final_refmac_ncyc is not None:
+            job["final_refmac_ncyc"] = final_refmac_ncyc
+        if harmonic_positions is not None:
+            job["harmonic_positions"] = True
+            job["harmonic_position_sigma"] = harmonic_positions.get("sigma", 0.03)
+            job["harmonic_position_atoms"] = harmonic_positions["atoms"]
+        if additional_reconstruction is not None or additional_site:
+            job["additional_site"] = {
+                "chain": "A",
+                "resi": 189,
+                "label": "GLU",
+                "map_center": "residue",
+                "map_center_xyz": None,
+                "extra_residues": [],
+            }
+        if additional_reconstruction is not None:
+            job["additional_reconstruction"] = additional_reconstruction
         if restore_links is not None:
             job["restore_links"] = restore_links
         if link_records is not None:
             job["link_records"] = link_records
+        if update_link_distances:
+            job["update_link_distances"] = True
+            job["site_chain"] = "A"
+            job["site_resi"] = 416
         result = run_reconstruct(
             job,
             logs.append,
@@ -597,6 +666,76 @@ class LoopTests(unittest.TestCase):
                 cycle_counts=cycles,
             )
         self.assertEqual(cycles, [8, 2])
+
+    def test_the_finished_model_is_refined_after_every_site(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_peak, alt_peak, alt = self._two_peaks(root)
+            cycles = []
+            reported = []
+            result, calls, logs = self._run(
+                root,
+                main_peak["xyz"],
+                [_pdb_line(3, "O6", *alt_peak["xyz"], "O")],
+                n_atoms=1,
+                refmac_ncyc=2,
+                final_refmac_ncyc=5,
+                cycle_counts=cycles,
+                alt_source=alt,
+                additional_reconstruction={
+                    "n_atoms": 1,
+                    "density_cutoff": 0.0,
+                    "candidate_atoms": "missing",
+                },
+                report_step=lambda step, site=None: reported.append((site, step)),
+            )
+            out = root / "out"
+            self.assertEqual(cycles, [2, 2, 2, 2, 5])
+            self.assertEqual(reported, [(0, 1), (0, 2), (1, 1), (1, 2), (None, "final")])
+            final_omit = (out / "r-final" / "omit_omit_final.pdb").read_text(encoding="utf-8")
+            self.assertIn("O5", final_omit)
+            self.assertIn("O6", final_omit)
+            refined = out / "r-final" / "omit_refined_final.pdb"
+            self.assertTrue(refined.is_file())
+            self.assertEqual((out / "omit_reconstructed_final.pdb").read_text(), refined.read_text())
+            self.assertEqual(result["view_id"], "final-refinement")
+            self.assertTrue(result["final_refinement"])
+            self.assertNotIn("site", result)
+            self.assertEqual(result["steps"][-1]["step_label"], "final")
+            self.assertIn("Final refinement", result["steps"][-1]["note"])
+            self.assertIn("Residual map", result["steps"][3]["note"])
+            joined = "\n".join(logs)
+            self.assertLess(joined.index("Site 1"), joined.index("Final refinement of the reconstructed model"))
+            with (out / "omit_reconstruction.csv").open(encoding="utf-8", newline="") as handle:
+                rows = list(csv.reader(handle))
+            self.assertEqual(rows[-1][0], "final")
+
+    def test_specified_harmonic_atoms_are_restrained_from_the_first_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "spike.ccp4"
+            _spike_map(source)
+            peak = locate_peak(source, 3, False, 3)
+            self._run(
+                root,
+                peak["xyz"],
+                [],
+                harmonic=True,
+                harmonic_positions={
+                    "sigma": 0.03,
+                    "atoms": [
+                        {"chain": "A", "resi": 416, "name": "MN1"},
+                        {"chain": "A", "resi": 416, "name": "O5", "alt": "", "sigma": 0.05},
+                    ],
+                },
+            )
+            first = {atom["name"]: atom for atom in self.last_harmonics[0]}
+            self.assertEqual(set(first), {"MN1", "O5"})
+            self.assertEqual(first["MN1"]["sigma"], 0.03)
+            self.assertEqual(first["O5"]["sigma"], 0.05)
+            later = {atom["name"]: atom for atom in self.last_harmonics[1]}
+            self.assertEqual(set(later), {"MN1", "O5"})
+            self.assertEqual(later["O5"]["sigma"], 0.05)
 
     def test_the_finished_table_is_written_as_csv_and_excel(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -957,6 +1096,7 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(self.last_harmonics[1][0]["name"], "O5")
             self.assertEqual(self.last_harmonics[1][0]["resi"], 416)
             self.assertEqual(self.last_harmonics[1][0]["chain"], "A")
+            self.assertEqual(self.last_harmonics[1][0]["sigma"], 0.1)
 
     def test_an_atom_already_in_the_omit_model_is_added_when_every_atom_is_eligible(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1157,6 +1297,171 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(link_lines(step2), [chosen])
             self.assertEqual(link_lines((root / "omit.pdb").read_text(encoding="utf-8")), [kept, kept])
 
+    def test_site_link_distances_follow_the_model_and_leave_other_links(self):
+        site = _pdb_line(4, "CA1", 2, 0, 0, "CA")
+        outside_a = _pdb_line(5, "CA", 5, 5, 5, "C", resname="ALA", resi=10)
+        outside_b = _pdb_line(6, "CA", 8, 5, 5, "C", resname="ALA", resi=11)
+        ligand_atom = _pdb_line(7, "OE2", 5, 5, 5, "O", resname="GLU", resi=189)
+        pending = _link_line("O5", 416, "MN1", 416, 1.80)
+        present = _link_line("CA1", 416, "MN1", 416, 9.99)
+        ligand = _link_line("OE2", 189, "MN1", 416, 7.00, resname1="GLU")
+        foreign = _link_line("CA", 10, "CA", 11, 4.00, resname1="ALA", resname2="ALA")
+        copied = _link_line("O1", 416, "MN1", 416, 1.50, sym2="1556")
+
+        def distances(text: str) -> dict[tuple, str]:
+            found = {}
+            for line in text.splitlines():
+                if not line.startswith("LINK"):
+                    continue
+                found[(line[12:16].strip(), line[42:46].strip())] = line[73:78]
+            return found
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / "model.pdb"
+            model.write_text(
+                "\n".join(
+                    [_pdb_line(1, "MN1", 0, 0, 0, "MN"), site, outside_a, outside_b, ligand_atom, "END"]
+                )
+                + "\n"
+            )
+            updated, notes = update_site_link_distances(
+                [pending, present, ligand, foreign, copied],
+                model,
+                [("A", 416)],
+            )
+            by_pair = distances("\n".join(updated))
+            self.assertEqual(by_pair[("O5", "MN1")], " 1.80")
+            self.assertEqual(by_pair[("CA1", "MN1")], "2.000")
+            self.assertEqual(by_pair[("OE2", "MN1")], "8.660")
+            self.assertEqual(by_pair[("CA", "CA")], " 4.00")
+            self.assertEqual(by_pair[("O1", "MN1")], " 1.50")
+            self.assertEqual(len(notes), 2)
+
+            source = root / "spike.ccp4"
+            _spike_map(source)
+            peak = locate_peak(source, 3, False, 3)
+            self._run(
+                root,
+                peak["xyz"],
+                [],
+                restore_links=True,
+                update_link_distances=True,
+                omit_lines=[site, outside_a, outside_b, ligand_atom, pending, present, ligand, foreign, copied],
+            )
+            step1 = distances(
+                (root / "out" / "r-iteration-01" / "omit_omit_step01.pdb").read_text(encoding="utf-8")
+            )
+            step2 = distances(
+                (root / "out" / "r-iteration-02" / "omit_omit_step02.pdb").read_text(encoding="utf-8")
+            )
+        self.assertEqual(step1[("O5", "MN1")], " 1.80")
+        self.assertEqual(step1[("CA1", "MN1")], " 9.99")
+        self.assertEqual(step1[("OE2", "MN1")], " 7.00")
+        self.assertEqual(step1[("CA", "CA")], " 4.00")
+        placed = math.dist((0.0, 0.0, 0.0), peak["xyz"])
+        self.assertAlmostEqual(float(step2[("O5", "MN1")]), placed, places=2)
+        self.assertEqual(step2[("CA1", "MN1")], "2.000")
+        self.assertEqual(step2[("OE2", "MN1")], "8.660")
+        self.assertEqual(step2[("CA", "CA")], " 4.00")
+        self.assertEqual(step2[("O1", "MN1")], " 1.50")
+
+    def _two_peaks(self, root: Path):
+        source = root / "spike.ccp4"
+        alt = root / "alt.ccp4"
+        _spike_map(source)
+        _spike_at(alt, 12, 8, 8)
+        return locate_peak(source, 3, False, 3), locate_peak(alt, 3, False, 3), alt
+
+    def test_both_sites_are_reconstructed_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_peak, alt_peak, alt = self._two_peaks(root)
+            reported = []
+            result, calls, logs = self._run(
+                root,
+                main_peak["xyz"],
+                [_pdb_line(3, "O6", *alt_peak["xyz"], "O")],
+                n_atoms=1,
+                alt_source=alt,
+                additional_reconstruction={
+                    "n_atoms": 1,
+                    "density_cutoff": 0.0,
+                    "candidate_atoms": "missing",
+                },
+                report_step=lambda step, site=None: reported.append((site, step)),
+            )
+            out = root / "out"
+            self.assertEqual(reported, [(0, 1), (0, 2), (1, 1), (1, 2)])
+            self.assertTrue((out / "r-site0-iteration-01" / "omit_refined_added_O5_site0_step01.pdb").is_file())
+            self.assertTrue((out / "r-site0-iteration-01" / "density_sections_site0_step01.txt").is_file())
+            self.assertTrue((out / "r-site0-iteration-02" / "omit_refined_site0_step02.pdb").is_file())
+            self.assertTrue((out / "r-site1-iteration-01" / "omit_refined_added_O6_site1_step01.pdb").is_file())
+            self.assertTrue((out / "r-site1-iteration-01" / "density_sections_site1_step01.txt").is_file())
+            self.assertTrue((out / "r-site1-iteration-02" / "omit_refined_site1_step02.pdb").is_file())
+            self.assertFalse((out / "r-iteration-01").exists())
+            final = (out / "omit_reconstructed_final.pdb").read_text()
+            self.assertIn("O5", final)
+            self.assertIn("O6", final)
+            self.assertNotIn("O5", calls[0])
+            self.assertIn("O5", calls[1])
+            self.assertNotIn("O6", calls[1])
+            self.assertIn("O5", calls[2])
+            self.assertIn("O6", calls[3])
+            self.assertEqual(result["view_id"], "final-1-2")
+            self.assertEqual(result["site"], 1)
+            self.assertEqual(result["iteration"], 2)
+            self.assertEqual(
+                [row["step_label"] for row in result["steps"]],
+                ["0-01", "0-02", "1-01", "1-02"],
+            )
+            self.assertIn("O5", result["steps"][0]["atom"])
+            self.assertIn("O6", result["steps"][2]["atom"])
+            self.assertIn("Residual map", result["steps"][1]["note"])
+            self.assertIn("Residual map", result["steps"][3]["note"])
+            with (out / "omit_reconstruction.csv").open(encoding="utf-8", newline="") as handle:
+                rows = list(csv.reader(handle))
+            self.assertEqual([row[0] for row in rows[1:]], ["0-01", "0-02", "1-01", "1-02"])
+            self.assertTrue(any("Site 1 starts from the refined model of site 0." in line for line in logs))
+
+    def test_the_additional_site_runs_after_the_main_site_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_peak, alt_peak, alt = self._two_peaks(root)
+            _result, _calls, logs = self._run(
+                root,
+                main_peak["xyz"],
+                [_pdb_line(3, "O6", *alt_peak["xyz"], "O")],
+                n_atoms=2,
+                density_cutoff=main_peak["density"] + 1.0,
+                alt_source=alt,
+                additional_reconstruction={
+                    "n_atoms": 1,
+                    "density_cutoff": 0.0,
+                    "candidate_atoms": "missing",
+                },
+            )
+            out = root / "out"
+            self.assertFalse((out / "r-site0-iteration-01" / "omit_refined_added_O5_site0_step01.pdb").is_file())
+            self.assertFalse((out / "r-site0-iteration-02").exists())
+            self.assertTrue((out / "r-site1-iteration-01" / "omit_refined_added_O6_site1_step01.pdb").is_file())
+            final = (out / "omit_reconstructed_final.pdb").read_text()
+            self.assertIn("O6", final)
+            self.assertNotIn("O5", final)
+            self.assertTrue(any("ends reconstruction of this site" in line for line in logs))
+            self.assertTrue(any("Site 1 starts from the refined model of site 0." in line for line in logs))
+
+    def test_an_additional_map_without_reconstruction_keeps_the_main_site_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "spike.ccp4"
+            _spike_map(source)
+            peak = locate_peak(source, 3, False, 3)
+            self._run(root, peak["xyz"], [], additional_site=True)
+            out = root / "out"
+            self.assertTrue((out / "r-iteration-01" / "omit_refined_added_O5_step01.pdb").is_file())
+            self.assertFalse((out / "r-site0-iteration-01").exists())
+
 
 class ReconstructFormTests(unittest.TestCase):
     def _form(self, root: Path, **overrides):
@@ -1222,6 +1527,7 @@ class ReconstructFormTests(unittest.TestCase):
                 parse_job("reconstruct", self._form(root, density_cutoff="nan"), {}, root)
         self.assertEqual(cfg["refmac_ncyc"], 0)
         self.assertEqual(cfg["initial_refmac_ncyc"], 0)
+        self.assertEqual(cfg["final_refmac_ncyc"], 0)
         self.assertEqual(cfg["refmac_bref"], "ISOT")
         self.assertEqual(cfg["refmac_type"], "REST")
         self.assertEqual(cfg["neighborhood_size"], 3)
@@ -1238,11 +1544,16 @@ class ReconstructFormTests(unittest.TestCase):
         self.assertEqual(cfg["viewer_light_label"], "Reference site")
         self.assertFalse(cfg["harmonic_added"])
         self.assertEqual(cfg["harmonic_sigma"], 0.1)
+        self.assertFalse(cfg["harmonic_positions"])
+        self.assertEqual(cfg["harmonic_position_atoms"], [])
+        self.assertEqual(cfg["harmonic_position_sigma"], 0.03)
         self.assertFalse(cfg["harmonic_protein"])
         self.assertEqual(cfg["harmonic_protein_sigma"], 0.1)
         self.assertEqual(cfg["exclude_restraints"], [])
         self.assertEqual(cfg["candidate_atoms"], "missing")
+        self.assertIsNone(cfg["additional_reconstruction"])
         self.assertTrue(cfg["restore_links"])
+        self.assertFalse(cfg["update_link_distances"])
         self.assertIsNone(cfg["link_records"])
 
     def test_spline_order_is_read_only_when_the_spline_maximum_is_on(self):
@@ -1388,6 +1699,126 @@ class ReconstructFormTests(unittest.TestCase):
         self.assertEqual(on["initial_refmac_ncyc"], 8)
         self.assertIn("initial omit model", str(caught.exception))
 
+    def test_final_model_cycles_are_separate_from_the_reconstruction_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hidden = parse_job(
+                "reconstruct",
+                self._form(root, final_refmac_ncyc="5", refmac_ncyc="2"),
+                {},
+                root,
+            )
+            blank = parse_job(
+                "reconstruct",
+                self._form(root, use_refmac="on", refmac_ncyc="2"),
+                {},
+                root,
+            )
+            kept = parse_job(
+                "reconstruct",
+                self._form(root, use_refmac="on", refmac_ncyc="2", final_refmac_ncyc="0"),
+                {},
+                root,
+            )
+            on = parse_job(
+                "reconstruct",
+                self._form(root, use_refmac="on", refmac_ncyc="2", final_refmac_ncyc="5"),
+                {},
+                root,
+            )
+            with self.assertRaises(FormError) as caught:
+                parse_job(
+                    "reconstruct",
+                    self._form(root, use_refmac="on", final_refmac_ncyc="-1"),
+                    {},
+                    root,
+                )
+        self.assertEqual(hidden["final_refmac_ncyc"], 0)
+        self.assertEqual(blank["final_refmac_ncyc"], 2)
+        self.assertEqual(kept["final_refmac_ncyc"], 0)
+        self.assertEqual(on["final_refmac_ncyc"], 5)
+        self.assertIn("final reconstructed model", str(caught.exception))
+
+    def test_specified_position_restraints_follow_their_switch(self):
+        lines = "A 416 MN1\nA 189 O5 B 0.05"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hidden = parse_job(
+                "reconstruct",
+                self._form(root, use_harmonic_positions="on", harmonic_position_lines=lines),
+                {},
+                root,
+            )
+            off = parse_job(
+                "reconstruct",
+                self._form(root, use_refmac="on", harmonic_position_lines=lines, harmonic_position_sigma="0"),
+                {},
+                root,
+            )
+            with self.assertRaises(FormError) as empty:
+                parse_job(
+                    "reconstruct",
+                    self._form(root, use_refmac="on", use_harmonic_positions="on", harmonic_position_lines=""),
+                    {},
+                    root,
+                )
+            with self.assertRaises(FormError) as bad_sigma:
+                parse_job(
+                    "reconstruct",
+                    self._form(
+                        root,
+                        use_refmac="on",
+                        use_harmonic_positions="on",
+                        harmonic_position_lines="A 416 MN1",
+                        harmonic_position_sigma="0",
+                    ),
+                    {},
+                    root,
+                )
+            cfg = parse_job(
+                "reconstruct",
+                self._form(
+                    root,
+                    use_refmac="on",
+                    use_harmonic_positions="on",
+                    harmonic_position_lines=lines,
+                    harmonic_position_sigma="0.03",
+                ),
+                {},
+                root,
+            )
+        self.assertFalse(hidden["harmonic_positions"])
+        self.assertEqual(hidden["harmonic_position_atoms"], [])
+        self.assertFalse(off["harmonic_positions"])
+        self.assertEqual(off["harmonic_position_sigma"], 0.03)
+        self.assertIn("at least one atom", str(empty.exception))
+        self.assertIn("Harmonic sigma", str(bad_sigma.exception))
+        self.assertTrue(cfg["harmonic_positions"])
+        self.assertEqual(cfg["harmonic_position_sigma"], 0.03)
+        self.assertNotIn("sigma", cfg["harmonic_position_atoms"][0])
+        self.assertEqual(cfg["harmonic_position_atoms"][1]["alt"], "B")
+        self.assertEqual(cfg["harmonic_position_atoms"][1]["sigma"], 0.05)
+
+    def test_link_distance_updates_are_read_only_while_copying_is_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hidden = parse_job(
+                "reconstruct",
+                self._form(root, restore_links="", update_link_distances="on"),
+                {},
+                root,
+            )
+            off = parse_job("reconstruct", self._form(root, update_link_distances=""), {}, root)
+            on = parse_job(
+                "reconstruct",
+                self._form(root, update_link_distances="on"),
+                {},
+                root,
+            )
+        self.assertFalse(hidden["update_link_distances"])
+        self.assertFalse(off["update_link_distances"])
+        self.assertTrue(on["update_link_distances"])
+
     def test_an_external_link_file_is_optional_and_must_contain_link_records(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1423,6 +1854,79 @@ class ReconstructFormTests(unittest.TestCase):
             )
         self.assertTrue(cfg["restore_links"])
         self.assertEqual(cfg["link_records"], chosen.resolve())
+
+    def _additional(self, **overrides):
+        fields = {
+            "use_additional_site": "on",
+            "alt_site_chain": "A",
+            "alt_site_resi": "189",
+            "alt_site_label": "GLU189",
+        }
+        fields.update(overrides)
+        return fields
+
+    def test_additional_site_reconstruction_keeps_its_own_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            idle = parse_job(
+                "reconstruct",
+                self._form(root, **self._additional(alt_n_atoms="0", alt_density_cutoff="nope")),
+                {},
+                root,
+            )
+            cfg = parse_job(
+                "reconstruct",
+                self._form(
+                    root,
+                    **self._additional(
+                        reconstruct_additional_site="on",
+                        alt_n_atoms="3",
+                        alt_density_cutoff="1.5",
+                        alt_candidate_atoms="all",
+                    ),
+                ),
+                {},
+                root,
+            )
+            with self.assertRaises(FormError):
+                parse_job(
+                    "reconstruct",
+                    self._form(
+                        root,
+                        **self._additional(
+                            reconstruct_additional_site="on",
+                            alt_n_atoms="0",
+                            alt_density_cutoff="1.5",
+                        ),
+                    ),
+                    {},
+                    root,
+                )
+            with self.assertRaises(FormError):
+                parse_job(
+                    "reconstruct",
+                    self._form(
+                        root,
+                        **self._additional(
+                            reconstruct_additional_site="on",
+                            alt_n_atoms="1",
+                            alt_density_cutoff="noise",
+                        ),
+                    ),
+                    {},
+                    root,
+                )
+        self.assertIsNone(idle["additional_reconstruction"])
+        self.assertEqual(idle["n_atoms"], 2)
+        self.assertEqual(cfg["n_atoms"], 2)
+        self.assertEqual(cfg["density_cutoff"], 0.0)
+        self.assertEqual(cfg["candidate_atoms"], "missing")
+        self.assertEqual(
+            cfg["additional_reconstruction"],
+            {"n_atoms": 3, "density_cutoff": 1.5, "candidate_atoms": "all"},
+        )
+        self.assertEqual(cfg["additional_site"]["chain"], "A")
+        self.assertEqual(cfg["additional_site"]["resi"], 189)
 
     def test_every_reference_atom_can_be_made_eligible(self):
         with tempfile.TemporaryDirectory() as tmp:

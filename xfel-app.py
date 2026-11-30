@@ -141,7 +141,7 @@ WORKFLOWS = {
         "title": "Reconstruct the model from the omit mFo−DFc maps",
         "kicker": "Omit-map reconstruction",
         "card": "Add missing atoms one at a time by placing each one on the highest peak of the omit-model difference map.",
-        "how": "Each iteration refines the omit model and calculates the omit mFo−DFc map. The highest peak is matched to the nearest eligible heavy atom in the reference model, and that atom is inserted into the refined coordinates. A peak whose voxel density is below the density cutoff is treated as noise and stops the run. The next iteration starts from the model that received an atom. By default the atom must be absent from the omit model. The form can instead make every heavy atom eligible. An atom that is already present is then moved to the peak: its old record is removed and the reference record is written at the peak. The viewer can pause every few iterations.",
+        "how": "Each iteration refines the omit model and calculates the omit mFo−DFc map. The highest peak is matched to the nearest eligible heavy atom in the reference model, and that atom is inserted into the refined coordinates. A peak whose voxel density is below the density cutoff is treated as noise and stops that site. The next iteration starts from the model that received an atom. By default the atom must be absent from the omit model. The form can instead make every heavy atom eligible. An atom that is already present is then moved to the peak: its old record is removed and the reference record is written at the peak. The viewer can pause every few iterations. When an additional site is reconstructed too, the main site runs first and the additional site then runs from that model. Each site has its own atom count, eligible atoms, and density cutoff. A final cycle count can refine the finished model after every selected site.",
         "scan_key": "dark_pdb",
         "scan_label": "starting omit-model coordinates",
         "files": [
@@ -165,6 +165,7 @@ WORKFLOWS = {
             "surface": "mesh",
             "refmac_ncyc": "0",
             "initial_refmac_ncyc": "0",
+            "final_refmac_ncyc": "0",
             "distance_sigma": "0.5",
             "angle_sigma": "25",
             "dihedral_sigma": "10",
@@ -176,6 +177,7 @@ WORKFLOWS = {
             "density_cutoff": "0",
             "n_check_map": "0",
             "harmonic_sigma": "0.1",
+            "harmonic_position_sigma": "0.03",
             "harmonic_protein_sigma": "0.1",
             "neighborhood_size": "3",
             "spline_order": "3",
@@ -282,10 +284,18 @@ class _Log:
         print(text, flush=True)
 
 
-def _note_step(job_id: str, step: int) -> None:
+def _note_step(job_id: str, step, site: int | None = None) -> None:
     """Remember the reconstruction iteration shown in the calculation status."""
     with _JOBS_LOCK:
+        if step == "final":
+            _JOBS[job_id]["step"] = "final"
+            _JOBS[job_id].pop("site", None)
+            return
         _JOBS[job_id]["step"] = int(step)
+        if site is None:
+            _JOBS[job_id].pop("site", None)
+        else:
+            _JOBS[job_id]["site"] = int(site)
 
 
 def _note_steps(job_id: str, steps: list) -> None:
@@ -397,7 +407,7 @@ def _execute(job_id: str) -> None:
                     config,
                     emit,
                     pause=lambda partial: _pause_job(job_id, partial),
-                    report_step=lambda step: _note_step(job_id, step),
+                    report_step=lambda step, site=None: _note_step(job_id, step, site),
                     report_row=lambda rows: _note_steps(job_id, rows),
                 )
             else:
@@ -668,6 +678,10 @@ def job_status(job_id: str):
             public_result["view_id"] = result["view_id"]
             public_result["checkpoint"] = bool(result.get("checkpoint"))
             public_result["iteration"] = result.get("iteration")
+            if result.get("site") is not None:
+                public_result["site"] = result.get("site")
+            if result.get("final_refinement"):
+                public_result["final_refinement"] = True
     live_steps = job.get("steps") or []
     result_steps = (public_result or {}).get("steps") or []
     steps = result_steps if len(result_steps) >= len(live_steps) else live_steps
@@ -676,6 +690,7 @@ def job_status(job_id: str):
             "id": job_id,
             "status": job["status"],
             "step": job.get("step"),
+            "site": job.get("site"),
             "error": job.get("error"),
             "log": chunk,
             "offset": next_offset,

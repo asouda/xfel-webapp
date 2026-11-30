@@ -21,6 +21,7 @@ from xml.sax.saxutils import escape
 from xfel_web.ccp4 import _element_symbol
 from xfel_web.interrupt import check as check_stopped
 from xfel_web.peaks import DensityMap, choose_peak, spline_maximum_index
+from xfel_web.restraints import harmonic_atom_key, site_and_additional_residues
 
 def format_duration(seconds: float) -> str:
     """A short clock reading, such as ``12.4 s`` or ``3 min 5 s``."""
@@ -154,10 +155,10 @@ def place_record_at(record: str, xyz: tuple[float, float, float]) -> str:
     return f"{text[:30]}{x:8.3f}{y:8.3f}{z:8.3f}{text[54:]}".rstrip()
 
 
-def _refined_added_name(dark_id: str, atom_name: str, iteration: int) -> str:
+def _refined_added_name(dark_id: str, atom_name: str, iteration: int, site: int | None = None) -> str:
     """File name for the refined model after one atom has been inserted."""
     label = "".join(ch if ch.isalnum() else "_" for ch in atom_name.strip()) or "atom"
-    return f"{dark_id}_refined_added_{label}_step{iteration:02d}.pdb"
+    return f"{dark_id}_refined_added_{label}{_step_tag(iteration, site)}.pdb"
 
 
 def _line_identity(line: str) -> tuple | None:
@@ -301,6 +302,115 @@ def replace_link_records(path: Path, records: list[str]) -> None:
     updated = apply_link_records(text, records)
     if updated != text:
         path.write_text(updated, encoding="utf-8")
+
+
+def _link_distance_text(distance: float) -> str:
+    """Five-column PDB distance. Three decimals while the value fits."""
+    text = f"{distance:.3f}"
+    if len(text) > 5:
+        text = f"{distance:.2f}"
+    if len(text) > 5:
+        text = f"{distance:.1f}"
+    return f"{text:>5}"[:5]
+
+
+def _link_atom_fields(record: str, start: int) -> dict | None:
+    """One LINK endpoint. ``start`` is the atom-name column, 12 or 42."""
+    name = record[start:start + 4].strip()
+    if not name:
+        return None
+    chain_at = start + 9
+    resseq_at = start + 10
+    try:
+        resseq = int(record[resseq_at:resseq_at + 4])
+    except ValueError:
+        return None
+    return {
+        "name": name,
+        "alt": record[start + 4].strip(),
+        "chain": record[chain_at],
+        "resi": resseq,
+        "icode": record[resseq_at + 4].strip() if len(record) > resseq_at + 4 else "",
+    }
+
+
+def _link_coordinate(index: dict, atom: dict) -> tuple[float, float, float] | None:
+    """Coordinates of one LINK endpoint. A blank altloc uses the only position."""
+    key = (atom["chain"], atom["resi"], atom["icode"], atom["name"])
+    if atom["alt"]:
+        found = index.get((*key, atom["alt"]), [])
+    else:
+        found = index.get((*key, ""), [])
+        if not found:
+            found = []
+            for (chain, resi, icode, name, _alt), xyzs in index.items():
+                if (chain, resi, icode, name) == key:
+                    found.extend(xyzs)
+    if not found:
+        return None
+    distinct = {tuple(round(value, 3) for value in xyz) for xyz in found}
+    if len(distinct) != 1:
+        return None
+    return found[0]
+
+
+def update_site_link_distances(
+    records: list[str],
+    pdb_path: Path,
+    residues,
+) -> tuple[list[str], list[str]]:
+    """Replace target distances for LINK records that touch the sites.
+
+    A record is updated when at least one atom lies in ``residues`` (chain and
+    residue number), both atoms are present in ``pdb_path``, and both symmetry
+    operators are the identity. The distance becomes the Cartesian distance in
+    that model. A record whose atoms are missing, or that names a symmetry
+    copy, is returned unchanged.
+    """
+    sites = {(str(chain)[:1], int(resi)) for chain, resi in residues}
+    if not records or not sites:
+        return list(records), []
+    index: dict[tuple, list] = {}
+    for atom in read_pdb_atoms(pdb_path):
+        key = (atom.chain, int(atom.resseq), atom.icode.strip(), atom.name, atom.alt.strip())
+        index.setdefault(key, []).append(atom.xyz)
+    updated: list[str] = []
+    notes: list[str] = []
+    for record in records:
+        line = record.rstrip("\n")
+        padded = line.ljust(78)
+        first = _link_atom_fields(padded, 12)
+        second = _link_atom_fields(padded, 42)
+        if first is None or second is None:
+            updated.append(record.rstrip())
+            continue
+        in_site = (first["chain"], first["resi"]) in sites or (second["chain"], second["resi"]) in sites
+        identity = padded[58:65].strip() in {"", "1555"} and padded[66:73].strip() in {"", "1555"}
+        if not in_site or not identity:
+            updated.append(record.rstrip())
+            continue
+        xyz_a = _link_coordinate(index, first)
+        xyz_b = _link_coordinate(index, second)
+        if xyz_a is None or xyz_b is None:
+            updated.append(record.rstrip())
+            continue
+        distance = math.dist(xyz_a, xyz_b)
+        old_text = padded[73:78].strip()
+        try:
+            old_distance = float(old_text) if old_text else None
+        except ValueError:
+            old_distance = None
+        if old_distance is not None and abs(old_distance - distance) < 5e-4:
+            updated.append(record.rstrip())
+            continue
+        rewritten = padded[:73] + _link_distance_text(distance) + padded[78:]
+        updated.append(rewritten.rstrip())
+        notes.append(
+            f"LINK {first['name']} {first['chain']}{first['resi']} — "
+            f"{second['name']} {second['chain']}{second['resi']}: "
+            f"{old_text or 'blank'} Å replaced by {distance:.3f} Å."
+        )
+    return _unique_link_records(updated), notes
 
 
 def _prepare_omit_snapshot(working: Path, snapshot: Path, records: list[str]) -> None:
@@ -534,6 +644,49 @@ class _IterationLog:
             handle.write(text + "\n")
 
 
+def _harmonic_selection(cfg: dict, added: list[dict]) -> list[dict]:
+    """Harmonic targets for one refinement, each carrying its own sigma.
+
+    Atoms added in earlier iterations use the sigma for that switch. Specified
+    atoms use the sigma on their line, or the default for that list. A specified
+    atom replaces an added atom of the same identity, so the line sigma is the
+    one written.
+    """
+    specified = []
+    if cfg.get("harmonic_positions"):
+        default = float(cfg.get("harmonic_position_sigma", 0.03))
+        for item in cfg.get("harmonic_position_atoms") or []:
+            raw = item.get("sigma")
+            specified.append(
+                {
+                    "chain": item["chain"],
+                    "resi": int(item["resi"]),
+                    "name": item["name"],
+                    "alt": item.get("alt") or "",
+                    "icode": item.get("icode") or "",
+                    "sigma": default if raw in (None, "") else float(raw),
+                }
+            )
+    held = {harmonic_atom_key(atom) for atom in specified}
+    chosen = []
+    if cfg.get("harmonic_added") and added:
+        sigma = float(cfg.get("harmonic_sigma", 0.1))
+        for item in added:
+            atom = {
+                "chain": item["chain"],
+                "resi": int(item["resi"]),
+                "name": item["name"],
+                "alt": item.get("alt") or "",
+                "icode": item.get("icode") or "",
+                "sigma": sigma,
+            }
+            if harmonic_atom_key(atom) in held:
+                continue
+            chosen.append(atom)
+    chosen.extend(specified)
+    return chosen
+
+
 def _omit_config(
     cfg: dict,
     omit_pdb: Path,
@@ -542,24 +695,16 @@ def _omit_config(
     *,
     render_png: bool,
 ) -> dict:
-    """Omit-map settings for one iteration, plus harmonic restraints on atoms already added."""
+    """Omit-map settings for one iteration, plus the harmonic restraints for that step."""
     child = _iteration_config(cfg, omit_pdb, output_dir)
     child["render_png"] = render_png
     # The starting model is refined before any atom is added. Later steps,
     # including the residual map of the finished model, keep refmac_ncyc.
     if not added and "initial_refmac_ncyc" in cfg:
         child["refmac_ncyc"] = int(cfg["initial_refmac_ncyc"])
-    if cfg.get("harmonic_added") and added:
-        child["harmonic_atoms"] = [
-            {
-                "chain": item["chain"],
-                "resi": int(item["resi"]),
-                "name": item["name"],
-                "alt": item.get("alt") or "",
-                "icode": item.get("icode") or "",
-            }
-            for item in added
-        ]
+    atoms = _harmonic_selection(cfg, added)
+    if atoms:
+        child["harmonic_atoms"] = atoms
         child["harmonic_sigma"] = float(cfg.get("harmonic_sigma", 0.1))
     return child
 
@@ -587,12 +732,16 @@ def _present(
     caption: str,
     extras: list,
     steps: list | None = None,
+    site: int | None = None,
+    final_refinement: bool = False,
 ) -> dict:
     shown = dict(result)
     shown["view_id"] = view_id
     shown["iteration"] = iteration
     shown["checkpoint"] = checkpoint
     shown["caption"] = caption
+    if final_refinement:
+        shown["final_refinement"] = True
     files = list(result.get("files") or [])
     for role, path in extras:
         if Path(path).is_file():
@@ -600,6 +749,8 @@ def _present(
     shown["files"] = files
     if steps is not None:
         shown["steps"] = steps
+    if site is not None:
+        shown["site"] = int(site)
     return shown
 
 
@@ -703,8 +854,10 @@ def _step_row(
     moved=None,
     note: str = "",
     time: str = "",
+    site: int | None = None,
+    label: str | None = None,
 ) -> dict:
-    return {
+    row = {
         "step": step,
         "time": time,
         "r_factor": r_factor,
@@ -716,14 +869,34 @@ def _step_row(
         "moved": moved,
         "note": note,
     }
+    if label:
+        row["step_label"] = str(label)
+    elif site is not None:
+        row["site"] = int(site)
+        row["step_label"] = f"{int(site)}-{int(step):02d}"
+    return row
 
 
 _STAMPED_SUFFIXES = {".pdb", ".map", ".ccp4", ".png"}
 _BINARY_SUFFIXES = _STAMPED_SUFFIXES | {".ent", ".mrc", ".mtz", ".jpg", ".jpeg", ".gif", ".webp"}
 
 
-def _step_tag(iteration: int) -> str:
-    return f"_step{iteration:02d}"
+def _step_tag(iteration: int, site: int | None = None) -> str:
+    """File suffix for one iteration.
+
+    A single-site run uses ``_step03``. A run that reconstructs both sites
+    uses ``_site0_step03``.
+    """
+    if site is None:
+        return f"_step{iteration:02d}"
+    return f"_site{site}_step{iteration:02d}"
+
+
+def _iteration_directory(output_dir: Path, iteration: int, site: int | None) -> Path:
+    """Directory for one iteration. Both-site runs include the site number."""
+    if site is None:
+        return output_dir / f"r-iteration-{iteration:02d}"
+    return output_dir / f"r-site{site}-iteration-{iteration:02d}"
 
 
 def _rewrite_mentions(directory: Path, replacements: list[tuple[str, str]]) -> None:
@@ -757,14 +930,20 @@ def _retarget_paths(value, replacements: list[tuple[str, str]]):
     return value
 
 
-def _stamp_iteration_outputs(directory: Path, iteration: int, result: dict) -> dict:
-    """Append ``_stepNN`` to pdb, map, ccp4, png, and density-section names.
+def _stamp_iteration_outputs(
+    directory: Path,
+    iteration: int,
+    result: dict,
+    site: int | None = None,
+    tag: str | None = None,
+) -> dict:
+    """Append the step suffix to pdb, map, ccp4, png, and density-section names.
 
-    The number matches the ``r-iteration-NN`` directory. Paths stored in the
-    omit-map result, and the same paths written into logs and scripts, follow
-    the files.
+    The suffix matches the iteration directory. Paths stored in the omit-map
+    result, and the same paths written into logs and scripts, follow the files.
+    ``tag`` replaces the step suffix, as in ``_final`` for the last refinement.
     """
-    tag = _step_tag(iteration)
+    tag = tag or _step_tag(iteration, site)
     renamed: list[tuple[Path, Path]] = []
     for path in list(directory.iterdir()):
         if not path.is_file():
@@ -807,6 +986,9 @@ _XLSX_STYLE = {
 
 
 def _table_value(step: dict, key: str, kind: str):
+    if key == "step_label" and not step.get("step_label"):
+        value = step.get("step")
+        return "" if value is None else str(value)
     if kind == "coords":
         value = step.get(key)
         if not isinstance(value, (list, tuple)) or len(value) != 3:
@@ -860,7 +1042,14 @@ def _xlsx_cell(column: int, row_number: int, value, kind: str, digits: int | Non
     return f'<c r="{ref}" t="inlineStr" s="0"><is><t>{escape(str(value))}</t></is></c>'
 
 
-def _xlsx_sheet(headers: list[str], rows: list[list]) -> str:
+def _table_columns(steps: list[dict]) -> tuple:
+    """Step is text when a row names a site or the final refinement, and an integer otherwise."""
+    if any(step.get("site") is not None or step.get("step_label") for step in steps):
+        return (("Step", "step_label", "text", None),) + _TABLE_COLUMNS[1:]
+    return _TABLE_COLUMNS
+
+
+def _xlsx_sheet(headers: list[str], rows: list[list], columns: tuple) -> str:
     lines = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
@@ -873,7 +1062,7 @@ def _xlsx_sheet(headers: list[str], rows: list[list]) -> str:
     lines.append(f'<row r="1">{header_cells}</row>')
     for row_index, row in enumerate(rows, start=2):
         cells = []
-        for column, ((_name, _key, kind, digits), value) in enumerate(zip(_TABLE_COLUMNS, row)):
+        for column, ((_name, _key, kind, digits), value) in enumerate(zip(columns, row)):
             cell = _xlsx_cell(column, row_index, value, kind, digits, header=False)
             if cell:
                 cells.append(cell)
@@ -915,7 +1104,7 @@ _XLSX_STYLES = """\
 """
 
 
-def _write_xlsx(path: Path, headers: list[str], rows: list[list]) -> None:
+def _write_xlsx(path: Path, headers: list[str], rows: list[list], columns: tuple) -> None:
     """One worksheet whose columns match the reconstruction table."""
     content_types = """\
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -954,7 +1143,7 @@ def _write_xlsx(path: Path, headers: list[str], rows: list[list]) -> None:
         book.writestr("xl/workbook.xml", workbook)
         book.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
         book.writestr("xl/styles.xml", _XLSX_STYLES)
-        book.writestr("xl/worksheets/sheet1.xml", _xlsx_sheet(headers, rows))
+        book.writestr("xl/worksheets/sheet1.xml", _xlsx_sheet(headers, rows, columns))
 
 
 def write_reconstruction_table(directory: Path, stem: str, steps: list[dict]) -> tuple[Path, Path]:
@@ -965,9 +1154,10 @@ def write_reconstruction_table(directory: Path, stem: str, steps: list[dict]) ->
     as the table. The CSV writes that displayed precision.
     """
     directory.mkdir(parents=True, exist_ok=True)
-    headers = [name for name, _key, _kind, _digits in _TABLE_COLUMNS]
+    columns = _table_columns(steps)
+    headers = [name for name, _key, _kind, _digits in columns]
     rows = [
-        [_table_value(step, key, kind) for _name, key, kind, _digits in _TABLE_COLUMNS]
+        [_table_value(step, key, kind) for _name, key, kind, _digits in columns]
         for step in steps
     ]
     csv_path = directory / f"{stem}_reconstruction.csv"
@@ -978,12 +1168,71 @@ def write_reconstruction_table(directory: Path, stem: str, steps: list[dict]) ->
             writer.writerow(
                 [
                     _csv_cell(value, kind, digits)
-                    for value, (_name, _key, kind, digits) in zip(row, _TABLE_COLUMNS)
+                    for value, (_name, _key, kind, digits) in zip(row, columns)
                 ]
             )
     xlsx_path = directory / f"{stem}_reconstruction.xlsx"
-    _write_xlsx(xlsx_path, headers, rows)
+    _write_xlsx(xlsx_path, headers, rows, columns)
     return csv_path, xlsx_path
+
+
+def _reconstruction_plan(cfg: dict) -> list[dict]:
+    """Sites that place atoms, main site first.
+
+    One site keeps the original directory and file names. Two sites number
+    each step with the site and the step.
+    """
+    sites = [
+        {
+            "index": 0,
+            "n_atoms": int(cfg["n_atoms"]),
+            "density_cutoff": float(cfg.get("density_cutoff", 0.0)),
+            "candidate_atoms": cfg.get("candidate_atoms", "missing"),
+        }
+    ]
+    extra = cfg.get("additional_reconstruction")
+    if extra:
+        sites.append(
+            {
+                "index": 1,
+                "n_atoms": int(extra["n_atoms"]),
+                "density_cutoff": float(extra["density_cutoff"]),
+                "candidate_atoms": extra.get("candidate_atoms", "missing"),
+            }
+        )
+    return sites
+
+
+def _peak_clip(result: dict, site: int | None) -> Path:
+    """Map clip searched for this site. Site 1 uses the additional-site clip."""
+    if site == 1:
+        raw = result.get("additional_fragment")
+        fragment = Path(raw) if raw else Path()
+        if not raw or not fragment.is_file():
+            raise FileNotFoundError("The additional-site map clip was not written.")
+        return fragment
+    fragment = Path(result["fragment"])
+    if not fragment.is_file():
+        raise FileNotFoundError(f"The omit-map clip was not written: {fragment}")
+    return fragment
+
+
+def _notify_step(report_step, iteration, site: int | None = None) -> None:
+    if report_step is None:
+        return
+    if iteration == "final":
+        report_step("final")
+        return
+    if site is None:
+        report_step(iteration)
+    else:
+        report_step(iteration, site)
+
+
+def _view_token(kind: str, iteration: int, site: int | None) -> str:
+    if site is None:
+        return f"{kind}-{iteration}"
+    return f"{kind}-{site}-{iteration}"
 
 
 def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=None, report_row=None) -> dict:
@@ -995,9 +1244,7 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
 
     output_dir = Path(cfg["output_dir"])
     output_dir.mkdir(parents=True, exist_ok=True)
-    n_atoms = int(cfg["n_atoms"])
     n_check = int(cfg["n_check_map"])
-    density_cutoff = float(cfg.get("density_cutoff", 0.0))
     reference_path = Path(cfg["files"]["light_pdb"])
     reference = read_pdb_atoms(reference_path)
     if not reference:
@@ -1008,49 +1255,33 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
     if not read_pdb_atoms(working):
         raise ValueError(f"No atoms were found in the omit model {Path(cfg['files']['dark_pdb']).name}.")
 
-    include_present = cfg.get("candidate_atoms", "missing") == "all"
-    missing = missing_atoms(reference, read_pdb_atoms(working), set(), include_present=include_present)
-    if include_present:
-        emit(
-            f"Heavy atoms in {reference_path.name}: {len(missing)}. "
-            "Atoms already in the omit model are eligible. Hydrogens are not candidates."
-        )
-    else:
-        emit(
-            f"Heavy atoms in {reference_path.name} that are absent from the omit model: {len(missing)}. "
-            "Hydrogens are not candidates."
-        )
-    if not missing:
-        if include_present:
-            raise ValueError("The reference model has no heavy atom, so there is nothing to reconstruct.")
-        raise ValueError(
-            "The reference model has no heavy atom that is absent from the omit model, "
-            "so there is nothing to reconstruct."
-        )
-    if n_atoms > len(missing):
-        if include_present:
-            emit(
-                f"Warning: {n_atoms} atoms were requested, and the reference model has only {len(missing)} heavy atoms. "
-                "The run stops when none remain."
-            )
-        else:
-            emit(
-                f"Warning: {n_atoms} atoms were requested, and only {len(missing)} heavy atoms are missing. "
-                "The run stops when none remain."
-            )
-    emit(
-        f"Density cutoff: {density_cutoff:.4f}. "
-        "A located peak below this value is treated as noise and stops the run."
-    )
     step_cycles = int(cfg.get("refmac_ncyc") or 0)
     initial_cycles = int(cfg.get("initial_refmac_ncyc", step_cycles) or 0)
-    if initial_cycles or step_cycles:
-        emit(
+    final_cycles = int(cfg.get("final_refmac_ncyc") or 0)
+    if initial_cycles or step_cycles or final_cycles:
+        announcement = (
             f"The initial omit model is refined for {initial_cycles} cycles. "
             f"Each later reconstruction step, including the residual map, uses {step_cycles} cycles. "
+        )
+        if final_cycles:
+            announcement += f"The finished model is then refined for {final_cycles} cycles. "
+        announcement += (
             "A new atom is inserted into the refined coordinates, and the next iteration starts from that model."
         )
+        emit(announcement)
     link_records = configured_link_records(cfg, emit)
+    link_distances_ready = False
+
+    def refresh_link_targets() -> list[str]:
+        """Measured site distances for the next refinement, after the first one."""
+        nonlocal link_records
+        if not (link_distances_ready and cfg.get("update_link_distances") and link_records):
+            return []
+        link_records, notes = update_site_link_distances(
+            link_records, working, site_and_additional_residues(cfg)
+        )
+        return notes
+
     if link_records:
         replace_link_records(working, link_records)
         emit(
@@ -1058,108 +1289,359 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
             f"with {_link_count_text(len(link_records))}."
         )
 
+    plan = _reconstruction_plan(cfg)
+    dual = len(plan) > 1
     added: list[dict] = []
     excluded: set[tuple] = set()
     extras: list[tuple[str, Path]] = []
     steps: list[dict] = []
-    iteration = 0
     result = None
-    stop_reason = ""
+    summaries: list[str] = []
+    skip_messages: list[str] = []
+    final_dir: Path | None = None
+    final_iteration = 0
+    final_site: int | None = None
 
     def finish_step(log, started: float, paused: float, **kwargs) -> None:
         taken = format_duration(max(0.0, time.perf_counter() - started - paused))
         log(f"Step time: {taken}")
+        kwargs.setdefault("site", site_index)
         steps.append(_step_row(time=taken, **kwargs))
         _publish_steps(steps, report_row)
 
-    while len(added) < n_atoms:
-        check_stopped()
-        iteration += 1
-        step_started = time.perf_counter()
-        paused_seconds = 0.0
-        if report_step is not None:
-            report_step(iteration)
-        iter_dir = output_dir / f"r-iteration-{iteration:02d}"
-        iter_dir.mkdir(parents=True, exist_ok=True)
-        log = _IterationLog(emit, iter_dir / "reconstruction.log")
-        snapshot = iter_dir / f"{cfg['dark_id']}_omit.pdb"
-        _prepare_omit_snapshot(working, snapshot, link_records)
-        log("")
-        log(f"Reconstruction iteration {iteration}: omit model {snapshot.name}, {len(added)} atoms added so far")
-        if link_records:
-            log(
-                f"Replaced the LINK records in {snapshot.name} with "
-                f"{_link_count_text(len(link_records))} before refinement."
+    for site_pos, spec in enumerate(plan):
+        n_atoms = int(spec["n_atoms"])
+        density_cutoff = float(spec["density_cutoff"])
+        include_present = spec["candidate_atoms"] == "all"
+        site_index = spec["index"] if dual else None
+        placed_before = len(added)
+        iteration = 0
+        stop_reason = ""
+        missing = missing_atoms(
+            reference, read_pdb_atoms(working), excluded, include_present=include_present
+        )
+        if include_present:
+            counted = (
+                f"Heavy atoms in {reference_path.name}: {len(missing)}. "
+                "Atoms already in the omit model are eligible. Hydrogens are not candidates."
             )
-        # The script is written for every iteration. PyMOL runs only when this
-        # step will wait for the 3D viewer, which is a map-check pause.
-        checks_map = bool(n_check) and iteration % n_check == 0
-        step_cfg = _omit_config(
-            cfg,
-            snapshot,
-            iter_dir,
-            added,
-            render_png=checks_map and pause is not None,
-        )
-        result = _stamp_iteration_outputs(
-            iter_dir,
-            iteration,
-            omit_runner(step_cfg, log),
-        )
-        fragment = Path(result["fragment"])
-        if not fragment.is_file():
-            raise FileNotFoundError(f"The omit-map clip was not written: {fragment}")
-        r_factor, r_free = read_refmac_rfactors(_refmac_log(iter_dir, step_cfg))
-
-        # Peaks are taken from the main site clip. The additional site map is not searched.
-        peak = locate_peak(
-            fragment,
-            int(cfg["neighborhood_size"]),
-            bool(cfg["spline_seed"]),
-            int(cfg["spline_order"]),
-        )
-        if checks_map:
-            if pause is None:
-                log("A map check was requested, but this run cannot pause, so the search continues.")
+        else:
+            counted = (
+                f"Heavy atoms in {reference_path.name} that are absent from the omit model: {len(missing)}. "
+                "Hydrogens are not candidates."
+            )
+        if site_index is not None:
+            counted = f"Site {site_index}. {counted}"
+        emit(counted)
+        if not missing:
+            if include_present:
+                empty = "The reference model has no heavy atom, so there is nothing to reconstruct."
             else:
-                log("Pausing so the current residual map and refined omit model can be inspected.")
-                marker = None
-                if peak is not None:
-                    preview_atoms = missing_atoms(
-                        reference,
-                        read_pdb_atoms(working),
-                        excluded,
-                        include_present=include_present,
-                    )
-                    preview_atom, preview_distance = closest_atom(preview_atoms, peak["voxel_xyz"])
-                    marker = _viewer_voxel(peak, preview_atom, preview_distance)
-                    if preview_atom is not None and preview_distance is not None:
-                        log(
-                            f"The closest reference atom ({preview_atom.name}, {_residue_label(preview_atom)}) "
-                            f"is {preview_distance:.2f} Å from the voxel."
-                        )
-                caption = (
-                    f"Iteration {iteration}. Inspect the residual map and the current omit model, "
-                    f"then continue. {len(added)} of {n_atoms} atoms added. {result['caption']}"
+                empty = (
+                    "The reference model has no heavy atom that is absent from the omit model, "
+                    "so there is nothing to reconstruct."
                 )
-                shown = _present(
-                    result,
-                    view_id=f"checkpoint-{iteration}",
-                    iteration=iteration,
-                    checkpoint=True,
-                    caption=caption,
-                    extras=extras,
+            if not dual:
+                raise ValueError(empty)
+            emit(f"Site {site_index}. {empty}")
+            skip_messages.append(empty)
+            summaries.append(f"Site {site_index} added 0 of {n_atoms} atoms. {empty}")
+            continue
+        if n_atoms > len(missing):
+            if include_present:
+                warning = (
+                    f"Warning: {n_atoms} atoms were requested, and the reference model has only {len(missing)} heavy atoms. "
+                    "The run stops when none remain."
                 )
-                if marker is not None and isinstance(shown.get("viewer"), dict):
-                    shown["viewer"] = {**shown["viewer"], "voxel": marker}
-                held = time.perf_counter()
-                pause(shown)
-                paused_seconds += time.perf_counter() - held
-                log("Continuing.")
+            else:
+                warning = (
+                    f"Warning: {n_atoms} atoms were requested, and only {len(missing)} heavy atoms are missing. "
+                    "The run stops when none remain."
+                )
+            if site_index is not None:
+                warning = f"Site {site_index}. {warning}"
+            emit(warning)
+        if site_index is None:
+            emit(
+                f"Density cutoff: {density_cutoff:.4f}. "
+                "A located peak below this value is treated as noise and stops the run."
+            )
+        else:
+            emit(
+                f"Site {site_index}. Density cutoff: {density_cutoff:.4f}. "
+                "A located peak below this value is treated as noise and ends reconstruction of this site."
+            )
 
-        if peak is None:
-            stop_reason = "The clipped difference map has no finite density peak."
-            log(f"Stopping: {stop_reason}")
+        while len(added) - placed_before < n_atoms:
+            check_stopped()
+            iteration += 1
+            step_started = time.perf_counter()
+            paused_seconds = 0.0
+            _notify_step(report_step, iteration, site_index)
+            iter_dir = _iteration_directory(output_dir, iteration, site_index)
+            iter_dir.mkdir(parents=True, exist_ok=True)
+            log = _IterationLog(emit, iter_dir / "reconstruction.log")
+            snapshot = iter_dir / f"{cfg['dark_id']}_omit.pdb"
+            distance_notes = refresh_link_targets()
+            _prepare_omit_snapshot(working, snapshot, link_records)
+            log("")
+            for note in distance_notes:
+                log(note)
+            if site_index is None:
+                log(f"Reconstruction iteration {iteration}: omit model {snapshot.name}, {len(added)} atoms added so far")
+            else:
+                log(
+                    f"Site {site_index}, reconstruction step {iteration}: "
+                    f"omit model {snapshot.name}, {len(added)} atoms added so far"
+                )
+            if link_records:
+                log(
+                    f"Replaced the LINK records in {snapshot.name} with "
+                    f"{_link_count_text(len(link_records))} before refinement."
+                )
+            # The script is written for every iteration. PyMOL runs only when this
+            # step will wait for the 3D viewer, which is a map-check pause.
+            checks_map = bool(n_check) and iteration % n_check == 0
+            step_cfg = _omit_config(
+                cfg,
+                snapshot,
+                iter_dir,
+                added,
+                render_png=checks_map and pause is not None,
+            )
+            result = _stamp_iteration_outputs(
+                iter_dir,
+                iteration,
+                omit_runner(step_cfg, log),
+                site_index,
+            )
+            link_distances_ready = True
+            fragment = _peak_clip(result, site_index)
+            r_factor, r_free = read_refmac_rfactors(_refmac_log(iter_dir, step_cfg))
+
+            # Site 1 is searched on the additional-site clip. Every other step uses the main clip.
+            peak = locate_peak(
+                fragment,
+                int(cfg["neighborhood_size"]),
+                bool(cfg["spline_seed"]),
+                int(cfg["spline_order"]),
+            )
+            if checks_map:
+                if pause is None:
+                    log("A map check was requested, but this run cannot pause, so the search continues.")
+                else:
+                    log("Pausing so the current residual map and refined omit model can be inspected.")
+                    marker = None
+                    if peak is not None:
+                        preview_atoms = missing_atoms(
+                            reference,
+                            read_pdb_atoms(working),
+                            excluded,
+                            include_present=include_present,
+                        )
+                        preview_atom, preview_distance = closest_atom(preview_atoms, peak["voxel_xyz"])
+                        marker = _viewer_voxel(peak, preview_atom, preview_distance)
+                        if preview_atom is not None and preview_distance is not None:
+                            log(
+                                f"The closest reference atom ({preview_atom.name}, {_residue_label(preview_atom)}) "
+                                f"is {preview_distance:.2f} Å from the voxel."
+                            )
+                    if site_index is None:
+                        caption = (
+                            f"Iteration {iteration}. Inspect the residual map and the current omit model, "
+                            f"then continue. {len(added)} of {n_atoms} atoms added. {result['caption']}"
+                        )
+                    else:
+                        caption = (
+                            f"Site {site_index}, step {iteration}. Inspect the residual map and the current omit model, "
+                            f"then continue. {len(added) - placed_before} of {n_atoms} atoms added at this site. "
+                            f"{result['caption']}"
+                        )
+                    shown = _present(
+                        result,
+                        view_id=_view_token("checkpoint", iteration, site_index),
+                        iteration=iteration,
+                        checkpoint=True,
+                        caption=caption,
+                        extras=extras,
+                        site=site_index,
+                    )
+                    if marker is not None and isinstance(shown.get("viewer"), dict):
+                        shown["viewer"] = {**shown["viewer"], "voxel": marker}
+                    held = time.perf_counter()
+                    pause(shown)
+                    paused_seconds += time.perf_counter() - held
+                    log("Continuing.")
+
+            if peak is None:
+                stop_reason = "The clipped difference map has no finite density peak."
+                log(f"Stopping: {stop_reason}")
+                finish_step(
+                    log,
+                    step_started,
+                    paused_seconds,
+                    step=iteration,
+                    r_factor=r_factor,
+                    r_free=r_free,
+                    note=stop_reason,
+                )
+                break
+
+            xyz = peak["xyz"]
+            log(
+                f"Peak voxel index {peak['index'][0]} {peak['index'][1]} {peak['index'][2]}, "
+                f"density {peak['density']:.4f}, coordinates {_xyz_text(xyz)} Å"
+            )
+            if cfg["spline_seed"]:
+                log(
+                    "The spline maximum is on, so those coordinates are the maximum of a "
+                    f"spline of order {int(cfg['spline_order'])} inside the "
+                    f"{int(cfg['neighborhood_size'])}³ neighborhood. "
+                    "The density is the value on the selected voxel."
+                )
+
+            header = [
+                "# Cross sections of the omit mFo-DFc density through the peak",
+                f"# voxel_index {peak['index'][0]} {peak['index'][1]} {peak['index'][2]}",
+                f"# voxel_density {peak['density']:.6f}",
+                f"# peak_xyz {_xyz_text(xyz)}",
+            ]
+            action = "stopped"
+            placed_atom = ""
+            placed_xyz = None
+            placed_distance = None
+            placed_moved = None
+            placed_note = ""
+            below_cutoff = peak["density"] < density_cutoff
+            if below_cutoff:
+                stop_reason = (
+                    f"The peak density {peak['density']:.4f} is below the cutoff {density_cutoff:.4f}. "
+                    "The peak is treated as noise. The atom was not added."
+                )
+                header.append("# action not_added")
+                log(f"Stopping: {stop_reason}")
+                placed_note = (
+                    f"Not added. Peak density {peak['density']:.4f} is below the cutoff {density_cutoff:.4f}."
+                )
+            else:
+                candidates = missing_atoms(
+                    reference, read_pdb_atoms(working), excluded, include_present=include_present
+                )
+                atom, distance = closest_atom(candidates, xyz)
+            if not below_cutoff and (atom is None or distance is None):
+                if include_present:
+                    stop_reason = "Every heavy atom in the reference model has already been added."
+                else:
+                    stop_reason = "The reference model has no heavy atom that is still missing from the omit model."
+                header.append("# atom none")
+                log(f"Stopping: {stop_reason}")
+                placed_note = stop_reason
+            elif not below_cutoff:
+                header.append(f"# atom {describe_atom(atom)}")
+                header.append(f"# distance_A {distance:.4f}")
+                kind = "reference" if include_present else "missing"
+                log(f"Closest {kind} atom: {describe_atom(atom)}, {distance:.2f} Å from the peak")
+                if distance > STOP_DISTANCE_A:
+                    stop_reason = (
+                        f"{describe_atom(atom)} is {distance:.2f} Å from the peak, farther than "
+                        f"{STOP_DISTANCE_A:.0f} Å. The atom was not added."
+                    )
+                    header.append("# action not_added")
+                    log(f"Stopping: {stop_reason}")
+                    placed_atom = _atom_table_label(atom)
+                    placed_xyz = xyz
+                    placed_distance = distance
+                    placed_note = f"Not added. Farther than {STOP_DISTANCE_A:.0f} Å from the reference atom."
+                else:
+                    if distance > WARN_DISTANCE_A:
+                        log(
+                            f"Warning: {describe_atom(atom)} is {distance:.2f} Å from the peak, "
+                            f"farther than {WARN_DISTANCE_A:.0f} Å."
+                        )
+                    refined_path = iter_dir / f"{cfg['dark_id']}_refined{_step_tag(iteration, site_index)}.pdb"
+                    if not refined_path.is_file():
+                        raise FileNotFoundError(
+                            f"REFMAC did not write {cfg['dark_id']}_refined.pdb in {iter_dir.name}, "
+                            "so the atom cannot be inserted into the refined model."
+                        )
+                    placed = place_record_at(atom.line, xyz)
+                    refined_text = refined_path.read_text(encoding="utf-8", errors="replace")
+                    working_atoms = read_pdb_atoms(working)
+                    already_present = include_present and any(
+                        item.identity == atom.identity for item in working_atoms
+                    )
+                    moved = None
+                    if already_present:
+                        previous = _identity_positions(refined_text, atom.identity)
+                        if not previous:
+                            previous = [item.xyz for item in working_atoms if item.identity == atom.identity]
+                        moved = _moved_record([math.dist(position, xyz) for position in previous])
+                    source_text = (
+                        remove_atom_identity(refined_text, atom.identity)
+                        if already_present
+                        else refined_text
+                    )
+                    added_text = insert_atom_record(source_text, placed)
+                    added_path = iter_dir / _refined_added_name(cfg["dark_id"], atom.name, iteration, site_index)
+                    added_path.write_text(added_text, encoding="utf-8")
+                    working.write_text(added_text, encoding="utf-8")
+                    excluded.add(atom.record_key)
+                    added.append(
+                        {
+                            "name": atom.name,
+                            "resname": atom.resname,
+                            "chain": atom.chain,
+                            "resi": atom.resseq,
+                            "alt": atom.alt,
+                            "icode": atom.icode,
+                            "residue": f"{atom.resseq}{atom.icode.strip()}",
+                            "distance": distance,
+                            "xyz": list(xyz),
+                            "density": peak["density"],
+                        }
+                    )
+                    action = "added"
+                    if already_present:
+                        identity = _identity_label(atom)
+                        moved_text = _moved_text(moved) if moved is not None else "an unknown distance"
+                        header.append(
+                            f"# action position of an existing atom {identity} has been adjusted"
+                        )
+                        log(
+                            f"The identity {identity} is already in the working model. "
+                            f"That atom was moved {moved_text} to the peak coordinates {_xyz_text(xyz)} Å. "
+                            f"Next omit model: {added_path.name}."
+                        )
+                    else:
+                        header.append("# action added")
+                        log(
+                            f"Added {describe_atom(atom)} at the peak coordinates {_xyz_text(xyz)} Å "
+                            f"in the refined model. Next omit model: {added_path.name}."
+                        )
+                    step_name = f"Iteration {iteration}" if site_index is None else f"Site {site_index} step {iteration}"
+                    extras.append(
+                        (f"{step_name} refined model with {atom.name.strip()}", added_path)
+                    )
+                    placed_atom = _atom_table_label(atom)
+                    placed_xyz = xyz
+                    placed_distance = distance
+                    placed_moved = moved
+                    notes = []
+                    if already_present:
+                        moved_text = _moved_text(moved) if moved is not None else "an unknown distance"
+                        notes.append(
+                            f"Position of an existing atom {_identity_label(atom)} has been adjusted by {moved_text}."
+                        )
+                    if distance > WARN_DISTANCE_A:
+                        notes.append(f"Farther than {WARN_DISTANCE_A:.0f} Å from the reference atom.")
+                    if cfg["spline_seed"]:
+                        notes.append("Coordinates are the spline maximum. Density is the voxel value.")
+                    placed_note = " ".join(notes)
+            sections = iter_dir / f"density_sections{_step_tag(iteration, site_index)}.txt"
+            write_cross_sections(peak["map"], xyz, sections, header=header)
+            log(f"Density sections: {sections}")
+            section_name = f"Iteration {iteration}" if site_index is None else f"Site {site_index} step {iteration}"
+            extras.append((f"{section_name} density sections", sections))
             finish_step(
                 log,
                 step_started,
@@ -1167,226 +1649,152 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
                 step=iteration,
                 r_factor=r_factor,
                 r_free=r_free,
-                note=stop_reason,
+                atom=placed_atom,
+                coordinates=placed_xyz,
+                distance=placed_distance,
+                density=peak["density"],
+                moved=placed_moved,
+                note=placed_note,
             )
-            break
+            del peak
+            if action != "added":
+                break
 
-        xyz = peak["xyz"]
-        log(
-            f"Peak voxel index {peak['index'][0]} {peak['index'][1]} {peak['index'][2]}, "
-            f"density {peak['density']:.4f}, coordinates {_xyz_text(xyz)} Å"
-        )
-        if cfg["spline_seed"]:
-            log(
-                "The spline maximum is on, so those coordinates are the maximum of a "
-                f"spline of order {int(cfg['spline_order'])} inside the "
-                f"{int(cfg['neighborhood_size'])}³ neighborhood. "
-                "The density is the value on the selected voxel."
-            )
-
-        header = [
-            "# Cross sections of the omit mFo-DFc density through the peak",
-            f"# voxel_index {peak['index'][0]} {peak['index'][1]} {peak['index'][2]}",
-            f"# voxel_density {peak['density']:.6f}",
-            f"# peak_xyz {_xyz_text(xyz)}",
-        ]
-        action = "stopped"
-        placed_atom = ""
-        placed_xyz = None
-        placed_distance = None
-        placed_moved = None
-        placed_note = ""
-        below_cutoff = peak["density"] < density_cutoff
-        if below_cutoff:
-            stop_reason = (
-                f"The peak density {peak['density']:.4f} is below the cutoff {density_cutoff:.4f}. "
-                "The peak is treated as noise. The atom was not added."
-            )
-            header.append("# action not_added")
-            log(f"Stopping: {stop_reason}")
-            placed_note = (
-                f"Not added. Peak density {peak['density']:.4f} is below the cutoff {density_cutoff:.4f}."
-            )
-        else:
-            candidates = missing_atoms(
-                reference, read_pdb_atoms(working), excluded, include_present=include_present
-            )
-            atom, distance = closest_atom(candidates, xyz)
-        if not below_cutoff and (atom is None or distance is None):
-            if include_present:
-                stop_reason = "Every heavy atom in the reference model has already been added."
+        if len(added) - placed_before == n_atoms:
+            check_stopped()
+            iteration += 1
+            step_started = time.perf_counter()
+            _notify_step(report_step, iteration, site_index)
+            iter_dir = _iteration_directory(output_dir, iteration, site_index)
+            iter_dir.mkdir(parents=True, exist_ok=True)
+            log = _IterationLog(emit, iter_dir / "reconstruction.log")
+            snapshot = iter_dir / f"{cfg['dark_id']}_omit.pdb"
+            distance_notes = refresh_link_targets()
+            _prepare_omit_snapshot(working, snapshot, link_records)
+            log("")
+            for note in distance_notes:
+                log(note)
+            if site_index is None:
+                log(f"Final residual map of the reconstructed model ({len(added)} atoms added)")
             else:
-                stop_reason = "The reference model has no heavy atom that is still missing from the omit model."
-            header.append("# atom none")
-            log(f"Stopping: {stop_reason}")
-            placed_note = stop_reason
-        elif not below_cutoff:
-            header.append(f"# atom {describe_atom(atom)}")
-            header.append(f"# distance_A {distance:.4f}")
-            kind = "reference" if include_present else "missing"
-            log(f"Closest {kind} atom: {describe_atom(atom)}, {distance:.2f} Å from the peak")
-            if distance > STOP_DISTANCE_A:
-                stop_reason = (
-                    f"{describe_atom(atom)} is {distance:.2f} Å from the peak, farther than "
-                    f"{STOP_DISTANCE_A:.0f} Å. The atom was not added."
+                log(
+                    f"Site {site_index}: residual map after {len(added) - placed_before} atoms "
+                    "were added at this site"
                 )
-                header.append("# action not_added")
-                log(f"Stopping: {stop_reason}")
-                placed_atom = _atom_table_label(atom)
-                placed_xyz = xyz
-                placed_distance = distance
-                placed_note = f"Not added. Farther than {STOP_DISTANCE_A:.0f} Å from the reference atom."
-            else:
-                if distance > WARN_DISTANCE_A:
-                    log(
-                        f"Warning: {describe_atom(atom)} is {distance:.2f} Å from the peak, "
-                        f"farther than {WARN_DISTANCE_A:.0f} Å."
-                    )
-                refined_path = iter_dir / f"{cfg['dark_id']}_refined{_step_tag(iteration)}.pdb"
-                if not refined_path.is_file():
+            if link_records:
+                log(
+                    f"Replaced the LINK records in {snapshot.name} with "
+                    f"{_link_count_text(len(link_records))} before refinement."
+                )
+            step_cfg = _omit_config(cfg, snapshot, iter_dir, added, render_png=False)
+            result = _stamp_iteration_outputs(
+                iter_dir,
+                iteration,
+                omit_runner(step_cfg, log),
+                site_index,
+            )
+            link_distances_ready = True
+            r_factor, r_free = read_refmac_rfactors(_refmac_log(iter_dir, step_cfg))
+            finish_step(
+                log,
+                step_started,
+                0.0,
+                step=iteration,
+                r_factor=r_factor,
+                r_free=r_free,
+                note="Residual map of the finished model.",
+            )
+            stop_reason = (
+                f"Added all {n_atoms} requested atoms."
+                if site_index is None
+                else f"Site {site_index} added all {n_atoms} requested atoms."
+            )
+
+        placed_here = len(added) - placed_before
+        if iteration:
+            final_dir = iter_dir
+            final_iteration = iteration
+            final_site = site_index
+            if site_pos + 1 < len(plan):
+                carried = iter_dir / f"{cfg['dark_id']}_refined{_step_tag(iteration, site_index)}.pdb"
+                if not carried.is_file():
                     raise FileNotFoundError(
                         f"REFMAC did not write {cfg['dark_id']}_refined.pdb in {iter_dir.name}, "
-                        "so the atom cannot be inserted into the refined model."
+                        "so the next site cannot start from this model."
                     )
-                placed = place_record_at(atom.line, xyz)
-                refined_text = refined_path.read_text(encoding="utf-8", errors="replace")
-                working_atoms = read_pdb_atoms(working)
-                already_present = include_present and any(
-                    item.identity == atom.identity for item in working_atoms
-                )
-                moved = None
-                if already_present:
-                    previous = _identity_positions(refined_text, atom.identity)
-                    if not previous:
-                        previous = [item.xyz for item in working_atoms if item.identity == atom.identity]
-                    moved = _moved_record([math.dist(position, xyz) for position in previous])
-                source_text = (
-                    remove_atom_identity(refined_text, atom.identity)
-                    if already_present
-                    else refined_text
-                )
-                added_text = insert_atom_record(source_text, placed)
-                added_path = iter_dir / _refined_added_name(cfg["dark_id"], atom.name, iteration)
-                added_path.write_text(added_text, encoding="utf-8")
-                working.write_text(added_text, encoding="utf-8")
-                excluded.add(atom.record_key)
-                added.append(
-                    {
-                        "name": atom.name,
-                        "resname": atom.resname,
-                        "chain": atom.chain,
-                        "resi": atom.resseq,
-                        "alt": atom.alt,
-                        "icode": atom.icode,
-                        "residue": f"{atom.resseq}{atom.icode.strip()}",
-                        "distance": distance,
-                        "xyz": list(xyz),
-                        "density": peak["density"],
-                    }
-                )
-                action = "added"
-                if already_present:
-                    identity = _identity_label(atom)
-                    moved_text = _moved_text(moved) if moved is not None else "an unknown distance"
-                    header.append(
-                        f"# action position of an existing atom {identity} has been adjusted"
-                    )
-                    log(
-                        f"The identity {identity} is already in the working model. "
-                        f"That atom was moved {moved_text} to the peak coordinates {_xyz_text(xyz)} Å. "
-                        f"Next omit model: {added_path.name}."
-                    )
-                else:
-                    header.append("# action added")
-                    log(
-                        f"Added {describe_atom(atom)} at the peak coordinates {_xyz_text(xyz)} Å "
-                        f"in the refined model. Next omit model: {added_path.name}."
-                    )
-                extras.append(
-                    (f"Iteration {iteration} refined model with {atom.name.strip()}", added_path)
-                )
-                placed_atom = _atom_table_label(atom)
-                placed_xyz = xyz
-                placed_distance = distance
-                placed_moved = moved
-                notes = []
-                if already_present:
-                    moved_text = _moved_text(moved) if moved is not None else "an unknown distance"
-                    notes.append(
-                        f"Position of an existing atom {_identity_label(atom)} has been adjusted by {moved_text}."
-                    )
-                if distance > WARN_DISTANCE_A:
-                    notes.append(f"Farther than {WARN_DISTANCE_A:.0f} Å from the reference atom.")
-                if cfg["spline_seed"]:
-                    notes.append("Coordinates are the spline maximum. Density is the voxel value.")
-                placed_note = " ".join(notes)
-        sections = iter_dir / f"density_sections{_step_tag(iteration)}.txt"
-        write_cross_sections(peak["map"], xyz, sections, header=header)
-        log(f"Density sections: {sections}")
-        extras.append((f"Iteration {iteration} density sections", sections))
-        finish_step(
-            log,
-            step_started,
-            paused_seconds,
-            step=iteration,
-            r_factor=r_factor,
-            r_free=r_free,
-            atom=placed_atom,
-            coordinates=placed_xyz,
-            distance=placed_distance,
-            density=peak["density"],
-            moved=placed_moved,
-            note=placed_note,
-        )
-        del peak
-        if action != "added":
-            break
+                shutil.copy2(carried, working)
+                nxt = plan[site_pos + 1]["index"]
+                emit(f"Site {nxt} starts from the refined model of site {site_index}.")
+        if site_index is None:
+            summaries.append(f"{placed_here} of {n_atoms} atoms added. {stop_reason}")
+        else:
+            summaries.append(f"Site {site_index} added {placed_here} of {n_atoms} atoms. {stop_reason}")
 
     if result is None:
+        if skip_messages:
+            raise ValueError(skip_messages[0])
+        raise RuntimeError("The reconstruction did not calculate a map.")
+    if final_dir is None:
         raise RuntimeError("The reconstruction did not calculate a map.")
 
-    if len(added) == n_atoms:
+    refined = final_dir / f"{cfg['dark_id']}_refined{_step_tag(final_iteration, final_site)}.pdb"
+    if not refined.is_file():
+        raise FileNotFoundError(
+            f"REFMAC did not write {cfg['dark_id']}_refined.pdb in {final_dir.name}, "
+            "so the reconstructed model cannot be saved."
+        )
+    ran_final = False
+    if final_cycles > 0:
         check_stopped()
-        iteration += 1
+        shutil.copy2(refined, working)
+        final_pass = output_dir / "r-final"
+        final_pass.mkdir(parents=True, exist_ok=True)
         step_started = time.perf_counter()
-        if report_step is not None:
-            report_step(iteration)
-        iter_dir = output_dir / f"r-iteration-{iteration:02d}"
-        iter_dir.mkdir(parents=True, exist_ok=True)
-        log = _IterationLog(emit, iter_dir / "reconstruction.log")
-        snapshot = iter_dir / f"{cfg['dark_id']}_omit.pdb"
+        _notify_step(report_step, "final")
+        log = _IterationLog(emit, final_pass / "reconstruction.log")
+        snapshot = final_pass / f"{cfg['dark_id']}_omit.pdb"
+        distance_notes = refresh_link_targets()
         _prepare_omit_snapshot(working, snapshot, link_records)
         log("")
-        log(f"Final residual map of the reconstructed model ({len(added)} atoms added)")
+        for note in distance_notes:
+            log(note)
+        log(
+            f"Final refinement of the reconstructed model for {final_cycles} cycles "
+            f"({len(added)} atoms added)"
+        )
         if link_records:
             log(
                 f"Replaced the LINK records in {snapshot.name} with "
                 f"{_link_count_text(len(link_records))} before refinement."
             )
-        step_cfg = _omit_config(cfg, snapshot, iter_dir, added, render_png=False)
+        step_cfg = _omit_config(cfg, snapshot, final_pass, added, render_png=False)
+        step_cfg["refmac_ncyc"] = final_cycles
         result = _stamp_iteration_outputs(
-            iter_dir,
-            iteration,
+            final_pass,
+            0,
             omit_runner(step_cfg, log),
+            tag="_final",
         )
-        r_factor, r_free = read_refmac_rfactors(_refmac_log(iter_dir, step_cfg))
+        link_distances_ready = True
+        r_factor, r_free = read_refmac_rfactors(_refmac_log(final_pass, step_cfg))
         finish_step(
             log,
             step_started,
             0.0,
-            step=iteration,
+            step=final_iteration,
             r_factor=r_factor,
             r_free=r_free,
-            note="Residual map of the finished model.",
+            note="Final refinement of the reconstructed model.",
+            site=None,
+            label="final",
         )
-        stop_reason = f"Added all {n_atoms} requested atoms."
-
-    refined = iter_dir / f"{cfg['dark_id']}_refined{_step_tag(iteration)}.pdb"
-    if not refined.is_file():
-        raise FileNotFoundError(
-            f"REFMAC did not write {cfg['dark_id']}_refined.pdb in {iter_dir.name}, "
-            "so the reconstructed model cannot be saved."
-        )
+        refined = final_pass / f"{cfg['dark_id']}_refined_final.pdb"
+        if not refined.is_file():
+            raise FileNotFoundError(
+                f"REFMAC did not write {cfg['dark_id']}_refined.pdb in {final_pass.name}, "
+                "so the reconstructed model cannot be saved."
+            )
+        ran_final = True
     reconstructed = output_dir / f"{cfg['dark_id']}_reconstructed_final.pdb"
     shutil.copy2(refined, reconstructed)
     emit(f"Reconstructed model after the final refinement: {reconstructed}")
@@ -1395,19 +1803,25 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
     emit(f"Reconstruction table: {table_csv.name} and {table_xlsx.name}")
     extras.append(("Reconstruction table (CSV)", table_csv))
     extras.append(("Reconstruction table (Excel)", table_xlsx))
+    if dual:
+        detail = " ".join(summaries)
+    else:
+        detail = f"{len(added)} of {n_atoms} atoms added. {stop_reason}"
     caption = (
         f"Reconstruction of {cfg['dark_id']} against {cfg['light_id']}: "
-        f"{len(added)} of {n_atoms} atoms added. {stop_reason} "
+        f"{detail} "
         f"Each iteration is in {output_dir}. {result['caption']}"
     )
     emit("")
     emit(caption)
     return _present(
         result,
-        view_id=f"final-{iteration}",
-        iteration=iteration,
+        view_id="final-refinement" if ran_final else _view_token("final", final_iteration, final_site),
+        iteration=final_iteration,
         checkpoint=False,
         caption=caption,
         extras=extras,
         steps=steps,
+        site=None if ran_final else final_site,
+        final_refinement=ran_final,
     )

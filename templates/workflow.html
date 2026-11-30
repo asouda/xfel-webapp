@@ -32,7 +32,7 @@
     <div id="method-text" class="method-text" hidden>
     <ol>
       <li>An observed mmCIF is converted to MTZ with <code>cif2mtz</code>. An MTZ entered for the reflections is used as that file. <code>ctruncate</code> turns intensities <code>I, SIGI</code> into amplitudes, and <code>cad</code> copies the <code>FREE</code> flag onto those amplitudes. An MTZ that already contains amplitudes skips <code>ctruncate</code>.</li>
-      <li>The REFMAC refinement section starts off, which runs zero cycles and does not move atoms. Turn it on to set the cycle count, <code>REFI BREF</code> (isotropic, anisotropic, mixed, or overall), and <code>REFI TYPE</code> (restrained or unrestrained). Distance, angle, and dihedral restraints each name their atoms by chain, residue, and atom name. Each group is used only when its switch is on, and those restraints replace the CCP4 monomer library for those atoms. A value written on a line replaces the sigma field for that restraint. When the exclude-restraints switch is on, each line names a chain, a residue anywhere in the model, and the atoms left out of REFMAC restraints. A star means every atom in that residue. Each line is sent as <code>RESTRAINT EXCLUDE RESIDUE</code>. Harmonic restraints hold the atoms listed in that section at their coordinates. When the protein harmonic switch is on, every protein atom in every chain is held at its coordinates in the model, except atoms in the main site and the additional site. The sigma is the value in that field. A custom dictionary applies to the whole model and is used only when its switch is on and the cycle count is greater than zero, and the external restraints are read after it. Harmonic restraints are used only when the cycle count is greater than zero.</li>
+      <li>The REFMAC refinement section starts off, which runs zero cycles and does not move atoms. Turn it on to set the cycle count, <code>REFI BREF</code> (isotropic, anisotropic, mixed, or overall), and <code>REFI TYPE</code> (restrained or unrestrained). Distance, angle, and dihedral restraints each name their atoms by chain, residue, and atom name. Each group is used only when its switch is on, and those restraints replace the CCP4 monomer library for those atoms. A value written on a line replaces the sigma field for that restraint. When the exclude-restraints switch is on, each line names a chain, a residue anywhere in the model, and the atoms left out of REFMAC restraints. A star means every atom in that residue. Each line is sent as <code>RESTRAINT EXCLUDE RESIDUE</code>. Harmonic restraints hold the atoms listed in that section at their coordinates. A sigma on an atom line replaces the harmonic sigma for that atom. When the protein harmonic switch is on, every protein atom in every chain is held at its coordinates in the model, except atoms in the main site and the additional site. The sigma is the value in that field. A custom dictionary applies to the whole model and is used only when its switch is on and the cycle count is greater than zero, and the external restraints are read after it. Harmonic restraints are used only when the cycle count is greater than zero.</li>
       <li><code>fft</code> transforms <code>DELFWT</code> / <code>PHDELWT</code> between the resolution limits above. An optional finer grid resolution asks <code>fft</code> for the sampling of that higher resolution. Reciprocal-space points beyond the coefficients are absent from the MTZ and contribute zero amplitude, so the real-space grid is denser. The map is then padded around the refined model. When the whole-cell grid is too large for <code>fft</code>, that same sum is evaluated on a cube centered on the map center and wide enough for the clip radius. The sigma stays the full-cell value.</li>
       <li>Coot clips the site from that difference map. The clip is centered on the site residue, or on a Cartesian point when you set one. PyMOL draws the refined coordinates and the ±nσ surfaces, saves the PNG and the <code>.pml</code> script beside the map, and centers that image on the same point as the clipped map.</li>
     </ol>
@@ -40,20 +40,20 @@
     </div>
     {% elif spec.slug == 'reconstruct' %}
     <p class="equation">Δρ(r) ∝ Σ (m|F<sub>o</sub>| − D|F<sub>c</sub>|) exp(iφ<sub>c</sub>)</p>
-    <p>The starting omit model is rebuilt one heavy atom at a time. Each iteration refines the current omit model and calculates its mFo−DFc map. The highest peak of the clipped map is matched to the nearest eligible heavy atom in the reference model, and that atom’s PDB record is added to the refined coordinates at the Cartesian position of the peak. That structure is the omit model of the next iteration. A peak whose voxel density is below the density cutoff is treated as noise: no atom is added, and the reconstruction stops. By default an atom already in the omit model is not eligible. The form can include every heavy atom in the reference model instead. When that choice selects an atom whose identity is already in the working model, the existing record is removed and the reference record is written at the peak, which moves that atom. Hydrogens are not candidates.</p>
+    <p>The starting omit model is rebuilt one heavy atom at a time. Each iteration refines the current omit model and calculates its mFo−DFc map. The highest peak of the clipped map is matched to the nearest eligible heavy atom in the reference model, and that atom’s PDB record is added to the refined coordinates at the Cartesian position of the peak. That structure is the omit model of the next iteration. A peak whose voxel density is below the density cutoff is treated as noise: no atom is added, and reconstruction of that site stops. By default an atom already in the omit model is not eligible. The form can include every heavy atom in the reference model instead. When that choice selects an atom whose identity is already in the working model, the existing record is removed and the reference record is written at the peak, which moves that atom. Hydrogens are not candidates. The atom count, the atoms eligible for placement, and the density cutoff belong to the main site. The additional site can be reconstructed after the main site, with its own values for those three settings.</p>
     <div class="method-bar">
       <h2>How it is calculated</h2>
       <button type="button" class="file-btn method-toggle" aria-expanded="false" aria-controls="method-text">Show</button>
     </div>
     <div id="method-text" class="method-text" hidden>
     <ol>
-      <li>The omit-map workflow refines the current omit model and calculates its clipped mFo−DFc map. The REFMAC refinement section starts off, which runs zero cycles and leaves the heavy atoms where they are. Turn it on to set the REFMAC protocol and two cycle counts. The initial omit model, before any atom is added, uses its own count. Each later reconstruction step, including the residual map of the finished model, uses the other count. When the exclude-restraints switch is on, each line names a chain, a residue, and the atoms left out of REFMAC restraints. A star means every atom in that residue. Each line is sent as <code>RESTRAINT EXCLUDE RESIDUE</code>. The refined coordinates are saved as the omit-model name followed by <code>_refined_stepNN.pdb</code>. When <strong>Copy LINK records before each refinement</strong> is on, which is the default, the LINK records from the starting omit model replace the LINK records in each step’s omit model, including the initial omit model, before that refinement. A repeated record is written once. An optional file replaces those records in every omit model, including the initial one. The records include the ones that name atoms added in earlier steps. REFMAC leaves a LINK record out of the coordinates it writes while either atom is still missing, so the chosen records replace the LINK records again at the next step. A custom dictionary is read only when its switch is on and the cycle count is greater than zero. When the harmonic switch is on, each atom added in an earlier iteration is held at the coordinates written into the omit model. The default sigma is 0.1 Å. Distance, angle, and dihedral restraints name each atom by chain, residue, and atom name. When the protein harmonic switch is on, every protein atom in every chain is held at its coordinates in the model, except atoms in the main site and the additional site. Those restraints are used only when the cycle count is greater than zero.</li>
+      <li>The omit-map workflow refines the current omit model and calculates its clipped mFo−DFc map. The REFMAC refinement section starts off, which runs zero cycles and leaves the heavy atoms where they are. Turn it on to set the REFMAC protocol and three cycle counts. The initial omit model, before any atom is added, uses the first count. Each later reconstruction step, including the residual map of a site that received every requested atom, uses the second count. After every selected site has been reconstructed, the finished model is refined with the third count. Zero for that count keeps the coordinates from the last reconstruction step. A positive count writes that refinement in <code>r-final</code>, with file names ending in <code>_final</code>, and those coordinates become the reconstructed model. When the exclude-restraints switch is on, each line names a chain, a residue, and the atoms left out of REFMAC restraints. A star means every atom in that residue. Each line is sent as <code>RESTRAINT EXCLUDE RESIDUE</code>. The refined coordinates are saved as the omit-model name followed by <code>_refined_stepNN.pdb</code>. When <strong>Copy LINK records before each refinement</strong> is on, which is the default, the LINK records from the starting omit model replace the LINK records in each step’s omit model, including the initial omit model, before that refinement. A repeated record is written once. An optional file replaces those records in every omit model, including the initial one. The records include the ones that name atoms added in earlier steps. REFMAC leaves a LINK record out of the coordinates it writes while either atom is still missing, so the chosen records replace the LINK records again at the next step. When <strong>Update LINK target distances within the sites</strong> is on, each refinement after the first uses the distances in the model for a LINK record that names an atom in the main site or the additional site. The first refinement keeps the distances from the chosen records. A record is left unchanged until both of its atoms are present, and a link to a symmetry copy is left unchanged. A custom dictionary is read only when its switch is on and the cycle count is greater than zero. When the switch for atoms added in earlier iterations is on, each of those atoms is held at the coordinates written into the omit model. The default sigma is 0.1 Å. When the switch for specified atoms is on, each listed atom is held the same way. A line is <code>chain residue atom</code>, with an optional sigma, and a line without a sigma uses 0.03 Å. Distance, angle, and dihedral restraints name each atom by chain, residue, and atom name. When the protein harmonic switch is on, every protein atom in every chain is held at its coordinates in the model, except atoms in the main site and the additional site. Those restraints are used only when the cycle count is greater than zero.</li>
       <li>When the map-check interval is a positive integer, the calculation pauses after that many iterations. The 3D viewer shows the site from the refined omit model, named with <code>_refined_stepNN.pdb</code>, and that iteration’s difference map. PyMOL writes a script in the iteration folder at every step, and it runs that script to save a PNG only for a step that pauses here. When a highest-density voxel was found, a small magenta octahedron marks its coordinates. A note in the lower-left corner of the viewer gives the step, the closest reference atom, and its distance from that voxel. <strong>Continue iterations</strong> resumes the search. An interval of 0 shows only the finished model and its residual map, and does not run PyMOL.</li>
       <li>The peak is the strongest voxel that is a local maximum inside a cubic neighborhood of the map calculated after REFMAC. When the spline maximum is on, the point moves to the spline maximum inside that neighborhood. The default neighborhood is 3 and the default spline order is 3.</li>
-      <li>Density profiles through that point, from −2 Å to +2 Å, are written in the iteration directory. The offset is the distance in Ångstroms along the line. The columns are the Cartesian x, y, and z axes, the six face diagonals of the cube, and the four body diagonals. If that voxel’s density is below the density cutoff, the peak is treated as noise and the reconstruction stops without adding an atom. Otherwise the nearest eligible heavy atom in the reference model is identified. A distance beyond 1 Å is a warning. A distance beyond 3 Å stops the reconstruction without adding that atom.</li>
-      <li>The reference atom’s PDB record is inserted into the refined coordinates, at the peak. The atom name, residue, and chain stay those of the reference atom. When every heavy atom is eligible and that identity is already in the working model, the existing record is removed first, so the atom moves to the peak. The density-section file then says that the position of that existing atom has been adjusted. The iteration log and the Note column record how far that atom moved. Distance to reference remains the distance from the peak to the reference coordinates. Otherwise the density-section file says the atom was added. The result is saved as the omit-model name followed by <code>_refined_added_</code>, the atom name, and <code>_stepNN.pdb</code>. The next iteration refines that file. The loop repeats until the requested number of atoms has been added, or until no atom can be added. The last iteration refines the model and does not insert an atom. The viewer shows those refined coordinates and the residual map. They are saved as the omit-model name followed by <code>_reconstructed_final.pdb</code>. A table under the viewer lists each step, the time that step took, the final REFMAC R-factor and R-free, the atom added at the peak, its coordinates, and its distance to the reference atom. When the run finishes, that table is written in the output directory as the omit-model name followed by <code>_reconstruction.csv</code> and <code>_reconstruction.xlsx</code>. Bonds are drawn wherever two displayed atoms are close enough to be bonded.</li>
+      <li>Density profiles through that point, from −2 Å to +2 Å, are written in the iteration directory. The offset is the distance in Ångstroms along the line. The columns are the Cartesian x, y, and z axes, the six face diagonals of the cube, and the four body diagonals. If that voxel’s density is below the density cutoff, the peak is treated as noise and no atom is added. Reconstruction of that site stops. When the additional site is also being reconstructed, the run continues with that site. Otherwise the nearest eligible heavy atom in the reference model is identified. A distance beyond 1 Å is a warning. A distance beyond 3 Å stops reconstruction of that site without adding that atom.</li>
+      <li>The reference atom’s PDB record is inserted into the refined coordinates, at the peak. The atom name, residue, and chain stay those of the reference atom. When every heavy atom is eligible and that identity is already in the working model, the existing record is removed first, so the atom moves to the peak. The density-section file then says that the position of that existing atom has been adjusted. The iteration log and the Note column record how far that atom moved. Distance to reference remains the distance from the peak to the reference coordinates. Otherwise the density-section file says the atom was added. The result is saved as the omit-model name followed by <code>_refined_added_</code>, the atom name, and <code>_stepNN.pdb</code>. The next iteration refines that file. The loop repeats until the requested number of atoms has been added, or until no atom can be added. The last iteration of a site refines the model and does not insert an atom. When the final cycle count is greater than zero, the model is refined once more after every selected site, and the viewer shows that refinement. The reconstructed coordinates are saved as the omit-model name followed by <code>_reconstructed_final.pdb</code>. A table under the viewer lists each step, the time that step took, the final REFMAC R-factor and R-free, the atom added at the peak, its coordinates, and its distance to the reference atom. When the run finishes, that table is written in the output directory as the omit-model name followed by <code>_reconstruction.csv</code> and <code>_reconstruction.xlsx</code>. Bonds are drawn wherever two displayed atoms are close enough to be bonded. When reconstruction of the additional site is on, the main site is reconstructed first, including its residual map when every atom requested for that site was added. The additional site is then reconstructed from that model. A peak on the additional site is taken from that site’s clipped map. Its files use <code>_site1_stepNN</code> in place of <code>_stepNN</code>.</li>
     </ol>
-    <p>Logs, maps, and the density profiles of each iteration are written in <code>r-iteration-01</code>, <code>r-iteration-02</code>, and so on, inside the output directory. PDB, CCP4, map, and density-section files in those directories end in <code>_step01</code>, <code>_step02</code>, and so on. The PyMOL script is written for every iteration. A PNG with the same step suffix is written only when that iteration pauses for a map check. <strong>Reference site</strong> in the viewer draws the reference model in ball and stick.</p>
+    <p>When only the main site is reconstructed, logs, maps, and the density profiles of each iteration are written in <code>r-iteration-01</code>, <code>r-iteration-02</code>, and so on, inside the output directory. PDB, CCP4, map, and density-section files in those directories end in <code>_step01</code>, <code>_step02</code>, and so on. When the additional site is reconstructed as well, the main site uses <code>r-site0-iteration-01</code> and files ending in <code>_site0_step01</code>, and the additional site uses <code>r-site1-iteration-01</code> and files ending in <code>_site1_step01</code>. The step shown for that run is the site and the step, written <code>0-01</code>. When the final cycle count is greater than zero, that refinement is written in <code>r-final</code> and its files end in <code>_final</code>. The step is listed as final. The PyMOL script is written for every iteration. A PNG with the same step suffix is written only when that iteration pauses for a map check. <strong>Reference site</strong> in the viewer draws the reference model in ball and stick.</p>
     </div>
     {% else %}
     <p class="equation">ρ(r) ∝ Σ F<sub>WT</sub> exp(−ΔB (sinθ/λ)<sup>2</sup>) exp(iφ<sub>WT</sub>)</p>
@@ -97,18 +97,7 @@
       {% endfor %}
     </div>
     {% if spec.slug == 'reconstruct' %}
-    <div class="fields reconstruct-counts">
-      <div class="field-stack">
-        <label>Number of atoms to reconstruct
-          <input name="n_atoms" type="number" min="1" step="1" value="{{ defaults.n_atoms }}" required>
-          <span class="hint">How many heavy atoms to add, one per iteration.</span>
-        </label>
-        <label>Density cutoff
-          <input name="density_cutoff" type="number" step="any" value="{{ defaults.density_cutoff }}" required>
-          <span class="hint">Stop when the located peak's voxel density is below this value. That peak is treated as noise and no atom is added.</span>
-        </label>
-      </div>
-      <fieldset class="link-source">
+    <fieldset class="link-source wide">
         <legend>LINK records</legend>
         <label class="check">
           <input type="checkbox" name="restore_links" class="panel-switch" aria-controls="link-record-fields" checked>
@@ -116,6 +105,11 @@
         </label>
         <p class="hint">On by default. These records replace the LINK records already in the initial omit model and in each step’s omit model before REFMAC. A repeated record is written once. REFMAC leaves a LINK record out of the coordinates it writes while either atom is still missing.</p>
         <div id="link-record-fields" class="panel-fields">
+          <label class="check">
+            <input type="checkbox" name="update_link_distances">
+            Update LINK target distances within the sites
+          </label>
+          <p class="hint">After each refinement, including one that has just received an atom, measure the LINK records that name an atom in the main site or the additional site. Where both atoms are present, the target distance becomes that distance in the model, and the next refinement uses it. The first refinement keeps the distances from the records chosen below. A link is left unchanged until both atoms are present. A link to a symmetry copy is left unchanged. A link between atoms outside those sites is left unchanged.</p>
           <p class="hint">Optional. Leave this empty to use the LINK records in the starting omit model. A chosen file replaces the LINK records in every omit model, including the initial one.</p>
           <div class="file-actions">
             <label class="file-btn" aria-pressed="false">
@@ -130,19 +124,6 @@
           </div>
         </div>
       </fieldset>
-      <fieldset class="wide">
-        <legend>Atoms eligible for placement</legend>
-        <label class="choice">
-          <input type="radio" name="candidate_atoms" value="missing" checked>
-          Only heavy atoms absent from the omit model
-        </label>
-        <label class="choice">
-          <input type="radio" name="candidate_atoms" value="all">
-          Every heavy atom in the reference model
-        </label>
-        <p class="hint">The second choice turns off the exclusion of atoms that are already in the omit model. When the closest reference atom is already in the working model, that record is removed and the reference record is written at the peak, so the atom moves there. Hydrogens are not candidates in either choice.</p>
-      </fieldset>
-    </div>
     {% endif %}
 
     <h2>Parameters</h2>
@@ -255,6 +236,34 @@
         <textarea name="extra_residues">{{ defaults.extra_residues }}</textarea>
         <span class="hint">One per line: <code>chain residue label</code>, for example <code>A 189 GLU189</code>. Drawn as sticks. The 3D viewer has a show/hide button for each residue. Leave blank for none.</span>
       </label>
+      {% if spec.slug == 'reconstruct' %}
+      <fieldset class="wide">
+        <legend>Main site reconstruction</legend>
+        <p class="hint">These settings apply to the main site. When the additional site is also reconstructed, this site runs first. Its directories are then named <code>r-site0-iteration-01</code>, and its files end in <code>_site0_step01</code>.</p>
+        <div class="fields">
+          <label>Number of atoms to reconstruct
+            <input name="n_atoms" type="number" min="1" step="1" value="{{ defaults.n_atoms }}" required>
+            <span class="hint">How many heavy atoms to add at this site, one per iteration.</span>
+          </label>
+          <label>Density cutoff
+            <input name="density_cutoff" type="number" step="any" value="{{ defaults.density_cutoff }}" required>
+            <span class="hint">Stop this site when the located peak's voxel density is below this value. That peak is treated as noise and no atom is added.</span>
+          </label>
+          <fieldset class="wide">
+            <legend>Atoms eligible for placement</legend>
+            <label class="choice">
+              <input type="radio" name="candidate_atoms" value="missing" checked>
+              Only heavy atoms absent from the omit model
+            </label>
+            <label class="choice">
+              <input type="radio" name="candidate_atoms" value="all">
+              Every heavy atom in the reference model
+            </label>
+            <p class="hint">The second choice turns off the exclusion of atoms that are already in the omit model. When the closest reference atom is already in the working model, that record is removed and the reference record is written at the peak, so the atom moves there. Hydrogens are not candidates in either choice.</p>
+          </fieldset>
+        </div>
+      </fieldset>
+      {% endif %}
       <fieldset class="wide">
         <legend>Additional site</legend>
         <label class="check">
@@ -262,7 +271,7 @@
           Calculate a map at an additional site
         </label>
         {% if spec.slug in ['refinement', 'reconstruct'] %}
-        <p class="hint">Turn this on to calculate a second map centered on another residue, or on a Cartesian point. The map is saved in the output directory, and the 3D viewer can switch between the two sites.{% if spec.slug == 'reconstruct' %} The reconstruction searches peaks in the main site map only.{% endif %}</p>
+        <p class="hint">Turn this on to calculate a second map centered on another residue, or on a Cartesian point. The map is saved in the output directory, and the 3D viewer can switch between the two sites.{% if spec.slug == 'reconstruct' %} Reconstruction of this site is the switch below. Leave that switch off to calculate the map without placing atoms on its peaks.{% endif %}</p>
         {% else %}
         <p class="hint">Turn this on to calculate a second map centered on another residue. The map is saved in the output directory, and the 3D viewer can switch between the two sites.</p>
         {% endif %}
@@ -290,6 +299,37 @@
             <textarea name="alt_extra_residues"></textarea>
             <span class="hint">One per line: <code>chain residue label</code>, for example <code>A 189 GLU189</code>. Drawn as sticks when this site is shown. Leave blank for none.</span>
           </label>
+          {% if spec.slug == 'reconstruct' %}
+          <label class="check">
+            <input type="checkbox" name="reconstruct_additional_site" class="panel-switch" aria-controls="additional-reconstruction-fields">
+            Reconstruct this site
+          </label>
+          <p class="hint">Turn this on to place atoms on peaks of this site after the main site has been reconstructed. The atom count, the atoms eligible for placement, and the density cutoff below apply only to this site. Directories are named <code>r-site1-iteration-01</code>, and files from this site end in <code>_site1_step01</code>.</p>
+          <div id="additional-reconstruction-fields" class="panel-fields" hidden>
+            <div class="fields">
+              <label>Number of atoms to reconstruct
+                <input name="alt_n_atoms" type="number" min="1" step="1" value="{{ defaults.n_atoms }}" required>
+                <span class="hint">How many heavy atoms to add at this site, one per iteration.</span>
+              </label>
+              <label>Density cutoff
+                <input name="alt_density_cutoff" type="number" step="any" value="{{ defaults.density_cutoff }}" required>
+                <span class="hint">Stop this site when the located peak's voxel density is below this value. That peak is treated as noise and no atom is added.</span>
+              </label>
+              <fieldset class="wide">
+                <legend>Atoms eligible for placement</legend>
+                <label class="choice">
+                  <input type="radio" name="alt_candidate_atoms" value="missing" checked>
+                  Only heavy atoms absent from the omit model
+                </label>
+                <label class="choice">
+                  <input type="radio" name="alt_candidate_atoms" value="all">
+                  Every heavy atom in the reference model
+                </label>
+                <p class="hint">The second choice turns off the exclusion of atoms that are already in the omit model. When the closest reference atom is already in the working model, that record is removed and the reference record is written at the peak, so the atom moves there. Hydrogens are not candidates in either choice.</p>
+              </fieldset>
+            </div>
+          </div>
+          {% endif %}
         </div>
       </fieldset>
       <fieldset class="wide viz-frame">
@@ -331,7 +371,7 @@
       {% if spec.slug == 'reconstruct' %}
       <label>Map check interval
         <input name="n_check_map" type="number" min="0" step="1" value="{{ defaults.n_check_map }}">
-        <span class="hint">0 opens the 3D viewer only when the reconstruction finishes. A positive integer pauses after that many iterations and shows the refined omit model with its difference map. A small octahedron marks the strongest voxel, and the corner of the viewer names the step, the closest reference atom, and its distance. Continue iterations resumes the search.</span>
+        <span class="hint">0 opens the 3D viewer only when the reconstruction finishes. A positive integer pauses after that many iterations and shows the refined omit model with its difference map. A small octahedron marks the strongest voxel, and the corner of the viewer names the step, the closest reference atom, and its distance. Continue iterations resumes the search. When both sites are reconstructed, the count starts again at the additional site.</span>
       </label>
       {% endif %}
       {% if spec.slug != 'reconstruct' %}
@@ -365,9 +405,13 @@
           <input name="initial_refmac_ncyc" type="number" min="0" step="1" value="{{ defaults.initial_refmac_ncyc }}" disabled>
           <span class="hint">Used for the first refinement, before any atom is added. Zero leaves those atoms where they are.</span>
         </label>
+        <label>Number of refinement cycles for the final reconstructed model
+          <input name="final_refmac_ncyc" type="number" min="0" step="1" value="{{ defaults.final_refmac_ncyc }}" disabled>
+          <span class="hint">Used after reconstruction of every selected site has finished. Zero keeps the model from the last reconstruction step. A positive count refines that model again, and those coordinates become the reconstructed model.</span>
+        </label>
         <label>Number of refinement cycles at each reconstruction step
           <input name="refmac_ncyc" type="number" min="0" step="1" value="{{ defaults.refmac_ncyc }}" disabled>
-          <span class="hint">Used after the first atom is added, including the residual map of the finished model. Zero calculates each of those maps without moving atoms.</span>
+          <span class="hint">Used after the first atom is added, including the residual map of a site that received every requested atom. Zero calculates each of those maps without moving atoms.</span>
         </label>
         {% else %}
         <label>REFMAC cycles
@@ -509,6 +553,21 @@
               <span class="hint">REFMAC holds each atom added in an earlier iteration at the coordinates in the omit model. The default sigma is 0.1 Å.</span>
             </label>
           </div>
+          <label class="check">
+            <input type="checkbox" name="use_harmonic_positions" class="panel-switch" aria-controls="harmonic-position-fields" disabled>
+            Restrain specified atoms
+          </label>
+          <p class="hint">Turn this on to hold the listed atoms at their coordinates in the model. Turn it off to apply none. The restraint is used only when the cycle count is greater than zero.</p>
+          <div id="harmonic-position-fields" class="panel-fields" hidden>
+            <label>Harmonic sigma (Å)
+              <input name="harmonic_position_sigma" type="number" step="any" min="0" value="{{ defaults.harmonic_position_sigma }}" disabled>
+              <span class="hint">Used when a line leaves sigma blank. The default is 0.03 Å. A smaller sigma holds each atom more tightly.</span>
+            </label>
+            <label>Atoms
+              <textarea name="harmonic_position_lines" disabled></textarea>
+              <span class="hint">One atom per line: <code>chain residue atom</code>, optionally followed by a sigma, for example <code>A 416 MN1</code> or <code>A 416 MN1 0.03</code>. A line without a sigma uses Harmonic sigma. An altloc can be named before the sigma, as in <code>A 416 O5 B</code> or <code>A 416 O5 B 0.05</code>.</span>
+            </label>
+          </div>
         </fieldset>
         {% elif spec.slug == 'refinement' %}
         <fieldset>
@@ -525,7 +584,7 @@
             </label>
             <label>Atoms
               <textarea name="harmonic_atom_lines" disabled></textarea>
-              <span class="hint">One atom per line: <code>chain residue atom</code>, for example <code>A 416 MN1</code>. An optional fourth field is the altloc, as in <code>A 416 O5 B</code>. The atom can be anywhere in the model.</span>
+              <span class="hint">One atom per line: <code>chain residue atom</code>, optionally followed by a sigma, for example <code>A 416 MN1</code> or <code>A 416 MN1 0.03</code>. A line without a sigma uses Harmonic sigma. An altloc can be named before the sigma, as in <code>A 416 O5 B</code> or <code>A 416 O5 B 0.05</code>. The atom can be anywhere in the model.</span>
             </label>
           </div>
         </fieldset>
@@ -573,7 +632,7 @@
     <h2>Output directory</h2>
     <label class="wide">Folder on this computer
       <input name="output_dir" value="{{ defaults.output_dir }}" required>
-      <span class="hint">{% if spec.slug == 'reconstruct' %}Each iteration writes its log, map, coordinates, density profiles, and PyMOL script in a subdirectory named r-iteration-01, r-iteration-02, and so on. PDB, CCP4, map, and density-section files there end in _step01, _step02, and so on. A PNG with that suffix is written only when the iteration pauses for a map check. When an atom is added, the refined model plus that atom is saved there as the omit-model name followed by _refined_added_, the atom name, and _stepNN.pdb, and the next iteration starts from it. The finished coordinates, after the last refinement, are saved beside those directories as the omit-model name followed by _reconstructed_final.pdb.{% else %}The extended map, the site fragment, CCP4 logs, MTZ files, the PNG, and the PyMOL script are all written here.{% endif %}</span>
+      <span class="hint">{% if spec.slug == 'reconstruct' %}Each iteration writes its log, map, coordinates, density profiles, and PyMOL script in a subdirectory named r-iteration-01, r-iteration-02, and so on. PDB, CCP4, map, and density-section files there end in _step01, _step02, and so on. When the additional site is reconstructed as well, those directories are r-site0-iteration-01 and r-site1-iteration-01, and the files end in _site0_step01 and _site1_step01. A PNG with that suffix is written only when the iteration pauses for a map check. When an atom is added, the refined model plus that atom is saved there as the omit-model name followed by _refined_added_, the atom name, and the step suffix, and the next iteration starts from it. The finished coordinates, after the last refinement, are saved beside those directories as the omit-model name followed by _reconstructed_final.pdb. When the final cycle count is greater than zero, that refinement is written in r-final and its files end in _final.{% else %}The extended map, the site fragment, CCP4 logs, MTZ files, the PNG, and the PyMOL script are all written here.{% endif %}</span>
     </label>
 
     <div class="actions">
@@ -722,7 +781,7 @@
 
   <section id="reconstruction-steps" class="glass reconstruction-steps" hidden>
     <h2>Reconstruction steps</h2>
-    <p class="hint">Each completed iteration is added here while the calculation continues. The Time column is how long that step took. A pause for a map check is left out of that time. The R-factor and R-free are the final values from that iteration’s REFMAC job. On a search step the atom is inserted after that job, at the coordinates of the peak. Distance to reference is the distance from the peak to that atom in the reference model, including when the atom was already in the working model. In that case the Note gives the distance from the atom’s previous coordinates to the peak. The last row of a finished run is the residual map, which adds no atom. When the run finishes, this table is written in the output directory as CSV and Excel files named with the omit-model name and <code>_reconstruction</code>.</p>
+    <p class="hint">Each completed iteration is added here while the calculation continues. The Time column is how long that step took. A pause for a map check is left out of that time. The R-factor and R-free are the final values from that iteration’s REFMAC job. On a search step the atom is inserted after that job, at the coordinates of the peak. Distance to reference is the distance from the peak to that atom in the reference model, including when the atom was already in the working model. In that case the Note gives the distance from the atom’s previous coordinates to the peak. The last row of a finished site is the residual map, which adds no atom. When both sites are reconstructed, the Step column shows the site and the step, as <code>0-01</code>. When the run finishes, this table is written in the output directory as CSV and Excel files named with the omit-model name and <code>_reconstruction</code>.</p>
     <div class="table-wrap" id="reconstruction-steps-table"></div>
     {% if spec.slug == 'reconstruct' %}
     <div class="summary-actions" id="summary-actions" hidden>

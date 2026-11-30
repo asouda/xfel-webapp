@@ -903,12 +903,18 @@ class RefinementFormTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.assertEqual(
-                parse_harmonic_atoms("A 416 MN1\n# note\na 189 o5 b\nA 416 MN1\n"),
+                parse_harmonic_atoms("A 416 MN1\n# note\na 189 o5 b\nA 416 MN1\nA 416 CA 0.03\nA 189 O5 B 0.05\n"),
                 [
                     {"chain": "A", "resi": 416, "name": "MN1", "alt": "", "icode": ""},
                     {"chain": "a", "resi": 189, "name": "O5", "alt": "B", "icode": ""},
+                    {"chain": "A", "resi": 416, "name": "CA", "alt": "", "icode": "", "sigma": 0.03},
+                    {"chain": "A", "resi": 189, "name": "O5", "alt": "B", "icode": "", "sigma": 0.05},
                 ],
             )
+            with self.assertRaises(FormError):
+                parse_harmonic_atoms("A 416 MN1 0.0")
+            with self.assertRaises(FormError):
+                parse_harmonic_atoms("A 416 MN1 -0.1")
             hidden = parse_job(
                 "refinement",
                 self._form(root, harmonic_atom_lines="A 416 MN1", harmonic_sigma="0.2"),
@@ -947,7 +953,7 @@ class RefinementFormTests(unittest.TestCase):
                     root,
                     use_refmac="on",
                     use_harmonic_atoms="on",
-                    harmonic_atom_lines="A 416 MN1\nA 189 O5 B",
+                    harmonic_atom_lines="A 416 MN1\nA 189 O5 B\nA 416 CA 0.04",
                     harmonic_sigma="0.2",
                 ),
                 {},
@@ -959,7 +965,9 @@ class RefinementFormTests(unittest.TestCase):
         self.assertIn("Harmonic sigma", str(bad_sigma.exception))
         self.assertEqual(cfg["harmonic_sigma"], 0.2)
         self.assertEqual(cfg["harmonic_atoms"][0]["name"], "MN1")
+        self.assertNotIn("sigma", cfg["harmonic_atoms"][0])
         self.assertEqual(cfg["harmonic_atoms"][1]["alt"], "B")
+        self.assertEqual(cfg["harmonic_atoms"][2]["sigma"], 0.04)
 
     def test_refmac_keywords_follow_the_form(self):
         with tempfile.TemporaryDirectory() as tmp:

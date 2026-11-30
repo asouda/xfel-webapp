@@ -272,8 +272,8 @@ def external_harmonic_keywords(atoms: list[dict], sigma: float) -> str:
     REFMAC uses the coordinates in the input PDB as the target. A smaller sigma
     holds the atom more tightly. An empty atom list adds nothing.
     """
-    sigma = float(sigma)
-    if sigma <= 0:
+    default = float(sigma)
+    if default <= 0 or not math.isfinite(default):
         raise ValueError(f"Harmonic sigma must be positive, got {sigma}")
     lines = []
     for atom in atoms:
@@ -282,6 +282,10 @@ def external_harmonic_keywords(atoms: list[dict], sigma: float) -> str:
         name = str(atom["name"]).strip()
         if not name:
             raise ValueError("A harmonic restraint needs an atom name.")
+        raw = atom.get("sigma")
+        used = default if raw in (None, "") else float(raw)
+        if used <= 0 or not math.isfinite(used):
+            raise ValueError(f"Harmonic sigma must be positive, got {used}")
         icode = str(atom.get("icode") or "").strip()
         alt = str(atom.get("alt") or "").strip()
         parts = ["exte harm", f"chain {chain}", f"residue {resi}"]
@@ -290,7 +294,7 @@ def external_harmonic_keywords(atoms: list[dict], sigma: float) -> str:
         parts.append(f"atom {name}")
         if alt:
             parts.append(f"altcode {alt}")
-        parts.append(f"sigma {sigma:.3f}")
+        parts.append(f"sigma {used:.3f}")
         lines.append(" ".join(parts))
     return "\n".join(lines)
 

@@ -252,7 +252,11 @@ def _export_additional_fragment(
     sigma: float,
     difference: bool,
 ) -> Path | None:
-    """Clip and save the additional-site map. The peak search keeps the main clip."""
+    """Clip and save the additional-site map.
+
+    Reconstruction searches this clip only while it is placing atoms at the
+    additional site. Other steps keep the main-site clip.
+    """
     site = cfg.get("additional_site")
     if not site:
         return None
@@ -881,10 +885,20 @@ def run_refinement(cfg: dict, emit) -> dict:
         if harmonic_atoms and int(cfg["refmac_ncyc"]) > 0:
             harmonic_sigma = float(cfg.get("harmonic_sigma", 0.1))
             harmonic_text = external_harmonic_keywords(harmonic_atoms, harmonic_sigma)
-            session.emit(
-                f"Harmonic restraints on {len(harmonic_atoms)} atoms, sigma {harmonic_sigma:.3f} Å. "
-                "Each atom is held at the coordinates in the input model."
-            )
+            used = []
+            for atom in harmonic_atoms:
+                raw = atom.get("sigma")
+                used.append(harmonic_sigma if raw in (None, "") else float(raw))
+            if len({f"{value:.3f}" for value in used}) == 1:
+                session.emit(
+                    f"Harmonic restraints on {len(harmonic_atoms)} atoms, sigma {used[0]:.3f} Å. "
+                    "Each atom is held at the coordinates in the input model."
+                )
+            else:
+                session.emit(
+                    f"Harmonic restraints on {len(harmonic_atoms)} atoms. "
+                    "Each atom uses its own sigma and is held at the coordinates in the input model."
+                )
         elif harmonic_atoms:
             session.emit(
                 "Harmonic restraints were not applied. REFMAC cycles is 0."
