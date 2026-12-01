@@ -354,6 +354,156 @@ def _link_coordinate(index: dict, atom: dict) -> tuple[float, float, float] | No
     return found[0]
 
 
+# REFMAC writes this esd on a link whose target is the sum of ionic radii.
+# An external restraint with the same sigma changes the target and not the weight.
+SITE_LINK_SIGMA = 0.02
+
+
+def _atom_index(pdb_path: Path) -> dict[tuple, list]:
+    index: dict[tuple, list] = {}
+    for atom in read_pdb_atoms(pdb_path):
+        key = (atom.chain, int(atom.resseq), atom.icode.strip(), atom.name, atom.alt.strip())
+        index.setdefault(key, []).append(atom.xyz)
+    return index
+
+
+def _eligible_site_link(record: str, index: dict, sites: set[tuple[str, int]]):
+    """A site link whose atoms are both present, or None.
+
+    The link touches ``sites`` when either atom has that chain and residue
+    number. Both symmetry operators are the identity. A missing atom, a
+    symmetry copy, and a link outside the sites return None.
+    """
+    line = record.rstrip("\n")
+    padded = line.ljust(78)
+    first = _link_atom_fields(padded, 12)
+    second = _link_atom_fields(padded, 42)
+    if first is None or second is None:
+        return None
+    in_site = (first["chain"], first["resi"]) in sites or (second["chain"], second["resi"]) in sites
+    identity = padded[58:65].strip() in {"", "1555"} and padded[66:73].strip() in {"", "1555"}
+    if not in_site or not identity:
+        return None
+    if _link_coordinate(index, first) is None or _link_coordinate(index, second) is None:
+        return None
+    return first, second, padded
+
+
+def _restraint_atom_key(atom: dict) -> tuple:
+    chain = str(atom.get("chain") or " ")[:1]
+    return (chain, int(atom["resi"]), str(atom.get("name") or "").strip().upper())
+
+
+def _restraint_pair_keys(specs) -> set[frozenset]:
+    """Atom pairs already named by the distance-restraint rows."""
+    found: set[frozenset] = set()
+    for spec in specs or []:
+        first, second = spec.get("atom1"), spec.get("atom2")
+        if not first or not second:
+            continue
+        found.add(frozenset((_restraint_atom_key(first), _restraint_atom_key(second))))
+    return found
+
+
+def _exte_dist_atom(atom: dict, role: str) -> str:
+    parts = [role, "chain", atom["chain"], "resi", str(int(atom["resi"]))]
+    if atom["icode"]:
+        parts.extend(("inse", atom["icode"]))
+    parts.extend(("atom", atom["name"]))
+    if atom["alt"]:
+        parts.extend(("altecode", atom["alt"]))
+    return " ".join(parts)
+
+
+def site_link_distance_keywords(
+    records: list[str],
+    pdb_path: Path,
+    residues,
+    reserved=None,
+    sigma: float = SITE_LINK_SIGMA,
+) -> tuple[str, int, int]:
+    """External distance lines for site LINK records whose atoms are both present.
+
+    The target is the distance written in the record. ``sigma`` is the
+    external-restraint weight, 0.02 Å unless the form sets another positive
+    value. A pair already named by ``reserved`` distance restraints is omitted,
+    so that row stays the one REFMAC keeps. The count of lines and the count
+    of omitted pairs are returned with the text.
+    """
+    sites = {(str(chain)[:1], int(resi)) for chain, resi in residues}
+    if not records or not sites:
+        return "", 0, 0
+    index = _atom_index(pdb_path)
+    reserved_pairs = _restraint_pair_keys(reserved)
+    lines: list[str] = []
+    skipped = 0
+    seen: set[frozenset] = set()
+    for record in records:
+        parsed = _eligible_site_link(record, index, sites)
+        if parsed is None:
+            continue
+        first, second, padded = parsed
+        raw = padded[73:78].strip()
+        try:
+            distance = float(raw)
+        except ValueError:
+            continue
+        pair = frozenset(
+            (
+                (first["chain"], first["resi"], first["name"].upper()),
+                (second["chain"], second["resi"], second["name"].upper()),
+            )
+        )
+        if pair in seen:
+            continue
+        seen.add(pair)
+        if pair in reserved_pairs:
+            skipped += 1
+            continue
+        lines.append(
+            f"exte dist {_exte_dist_atom(first, 'first')} {_exte_dist_atom(second, 'second')} "
+            f"value {distance:.3f} sigma {sigma:.3f} type 0"
+        )
+    return "\n".join(lines), len(lines), skipped
+
+
+def _assign_site_link_restraints(child: dict, records: list[str], pdb_path: Path) -> str:
+    """Store site LINK distances on ``child`` for this refinement, and describe them."""
+    if not child.get("update_link_distances"):
+        return ""
+    sigma = float(child.get("link_distance_sigma", SITE_LINK_SIGMA))
+    text, count, skipped = site_link_distance_keywords(
+        records,
+        pdb_path,
+        site_and_additional_residues(child),
+        child.get("distance_restraints"),
+        sigma,
+    )
+    child["link_distance_restraints"] = text
+    if count == 0:
+        note = (
+            "No site LINK distance was sent to REFMAC. "
+            "A record is used once both of its atoms are present."
+        )
+    else:
+        noun = "distance" if count == 1 else "distances"
+        note = (
+            f"{count} site LINK {noun} sent to REFMAC as external restraints, "
+            f"sigma {sigma:.3f} Å."
+        )
+    if skipped:
+        named = "pair is" if skipped == 1 else "pairs are"
+        note += f" {skipped} {named} already named by a distance restraint, which is kept."
+    return note
+
+
+def _apply_site_link_restraints(child: dict, records: list[str], pdb_path: Path, log) -> None:
+    """Attach this step's site LINK targets and record how many were sent."""
+    note = _assign_site_link_restraints(child, records, pdb_path)
+    if note:
+        log(note)
+
+
 def update_site_link_distances(
     records: list[str],
     pdb_path: Path,
@@ -370,31 +520,19 @@ def update_site_link_distances(
     sites = {(str(chain)[:1], int(resi)) for chain, resi in residues}
     if not records or not sites:
         return list(records), []
-    index: dict[tuple, list] = {}
-    for atom in read_pdb_atoms(pdb_path):
-        key = (atom.chain, int(atom.resseq), atom.icode.strip(), atom.name, atom.alt.strip())
-        index.setdefault(key, []).append(atom.xyz)
+    index = _atom_index(pdb_path)
     updated: list[str] = []
     notes: list[str] = []
     for record in records:
-        line = record.rstrip("\n")
-        padded = line.ljust(78)
-        first = _link_atom_fields(padded, 12)
-        second = _link_atom_fields(padded, 42)
-        if first is None or second is None:
+        parsed = _eligible_site_link(record, index, sites)
+        if parsed is None:
             updated.append(record.rstrip())
             continue
-        in_site = (first["chain"], first["resi"]) in sites or (second["chain"], second["resi"]) in sites
-        identity = padded[58:65].strip() in {"", "1555"} and padded[66:73].strip() in {"", "1555"}
-        if not in_site or not identity:
-            updated.append(record.rstrip())
-            continue
-        xyz_a = _link_coordinate(index, first)
-        xyz_b = _link_coordinate(index, second)
-        if xyz_a is None or xyz_b is None:
-            updated.append(record.rstrip())
-            continue
-        distance = math.dist(xyz_a, xyz_b)
+        first, second, padded = parsed
+        distance = math.dist(
+            _link_coordinate(index, first),
+            _link_coordinate(index, second),
+        )
         old_text = padded[73:78].strip()
         try:
             old_distance = float(old_text) if old_text else None
@@ -1409,6 +1547,7 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
                 added,
                 render_png=checks_map and pause is not None,
             )
+            _apply_site_link_restraints(step_cfg, link_records, snapshot, log)
             result = _stamp_iteration_outputs(
                 iter_dir,
                 iteration,
@@ -1687,6 +1826,7 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
                     f"{_link_count_text(len(link_records))} before refinement."
                 )
             step_cfg = _omit_config(cfg, snapshot, iter_dir, added, render_png=False)
+            _apply_site_link_restraints(step_cfg, link_records, snapshot, log)
             result = _stamp_iteration_outputs(
                 iter_dir,
                 iteration,
@@ -1769,6 +1909,7 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
             )
         step_cfg = _omit_config(cfg, snapshot, final_pass, added, render_png=False)
         step_cfg["refmac_ncyc"] = final_cycles
+        _apply_site_link_restraints(step_cfg, link_records, snapshot, log)
         result = _stamp_iteration_outputs(
             final_pass,
             0,

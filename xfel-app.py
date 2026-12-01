@@ -177,6 +177,7 @@ WORKFLOWS = {
             "density_cutoff": "0",
             "n_check_map": "0",
             "harmonic_sigma": "0.1",
+            "link_distance_sigma": "0.02",
             "harmonic_position_sigma": "0.03",
             "harmonic_protein_sigma": "0.1",
             "neighborhood_size": "3",

@@ -879,7 +879,10 @@ def run_refinement(cfg: dict, emit) -> dict:
                 cfg.get("dihedral_sigma", 10.0),
             ),
         )
-        geometry_text = "\n".join(part for part in (distance_text, angle_text, dihedral_text) if part)
+        link_distance_text = str(cfg.get("link_distance_restraints") or "").strip()
+        geometry_text = "\n".join(
+            part for part in (link_distance_text, distance_text, angle_text, dihedral_text) if part
+        )
         harmonic_atoms = list(cfg.get("harmonic_atoms") or [])
         harmonic_text = ""
         if harmonic_atoms and int(cfg["refmac_ncyc"]) > 0:

@@ -61,6 +61,14 @@ def _pdb_coordinates(path: Path, label: str) -> Path:
     return path
 
 
+def _link_distance_sigma(form) -> float:
+    raw = _text(form, "link_distance_sigma")
+    sigma = 0.02 if not raw else _float(form, "link_distance_sigma", "LINK distance sigma")
+    if sigma <= 0:
+        raise FormError("LINK distance sigma must be positive.")
+    return sigma
+
+
 def _harmonic_sigma(form) -> float:
     raw = _text(form, "harmonic_sigma")
     sigma = 0.1 if not raw else _float(form, "harmonic_sigma", "Harmonic sigma")
@@ -1023,6 +1031,11 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
                 "n_atoms": n_atoms,
                 "restore_links": restore_links,
                 "update_link_distances": restore_links and _flag(form, "update_link_distances"),
+                "link_distance_sigma": (
+                    _link_distance_sigma(form)
+                    if restore_links and _flag(form, "update_link_distances")
+                    else 0.02
+                ),
                 "link_records": _link_record_file(form, files, output_dir, project),
                 "density_cutoff": density_cutoff,
                 "n_check_map": n_check,

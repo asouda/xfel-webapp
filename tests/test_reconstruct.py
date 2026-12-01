@@ -23,6 +23,7 @@ from xfel_web.peaks import DensityMap
 from xfel_web.reconstruction import (
     _section_directions,
     apply_link_records,
+    site_link_distance_keywords,
     update_site_link_distances,
     closest_atom,
     describe_atom,
@@ -514,6 +515,7 @@ class LoopTests(unittest.TestCase):
         restore_links=None,
         link_records=None,
         update_link_distances=False,
+        link_restraints=None,
         drop_links=False,
         extra_refined_lines=(),
         refmac_ncyc=0,
@@ -576,6 +578,8 @@ class LoopTests(unittest.TestCase):
                 encoding="utf-8",
             )
             calls.append(Path(cfg["files"]["dark_pdb"]).read_text())
+            if link_restraints is not None:
+                link_restraints.append(cfg.get("link_distance_restraints") or "")
             self.last_harmonics.append(cfg.get("harmonic_atoms"))
             self.render_flags.append(bool(cfg.get("render_png")))
             payload = {
@@ -1337,16 +1341,51 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(by_pair[("CA", "CA")], " 4.00")
             self.assertEqual(by_pair[("O1", "MN1")], " 1.50")
             self.assertEqual(len(notes), 2)
+            text, count, skipped = site_link_distance_keywords(
+                [pending, present, ligand, foreign, copied],
+                model,
+                [("A", 416)],
+            )
+            self.assertEqual((count, skipped), (2, 0))
+            self.assertIn("atom CA1", text)
+            self.assertIn("value 9.990 sigma 0.020", text)
+            self.assertIn("atom OE2", text)
+            self.assertIn("value 7.000 sigma 0.020", text)
+            self.assertNotIn("atom O5", text)
+            self.assertNotIn("atom O1", text)
+            self.assertNotIn("resi 10", text)
+            reserved, kept, omitted = site_link_distance_keywords(
+                [pending, present, ligand, foreign, copied],
+                model,
+                [("A", 416)],
+                reserved=[{
+                    "atom1": {"chain": "A", "resi": 416, "name": "CA1"},
+                    "atom2": {"chain": "A", "resi": 416, "name": "MN1"},
+                }],
+            )
+            self.assertEqual((kept, omitted), (1, 1))
+            self.assertNotIn("atom CA1", reserved)
+            self.assertIn("atom OE2", reserved)
+            wider, wider_count, _ = site_link_distance_keywords(
+                [present],
+                model,
+                [("A", 416)],
+                sigma=0.05,
+            )
+            self.assertEqual(wider_count, 1)
+            self.assertIn("sigma 0.050", wider)
 
             source = root / "spike.ccp4"
             _spike_map(source)
             peak = locate_peak(source, 3, False, 3)
+            sent = []
             self._run(
                 root,
                 peak["xyz"],
                 [],
                 restore_links=True,
                 update_link_distances=True,
+                link_restraints=sent,
                 omit_lines=[site, outside_a, outside_b, ligand_atom, pending, present, ligand, foreign, copied],
             )
             step1 = distances(
@@ -1365,6 +1404,22 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(step2[("OE2", "MN1")], "8.660")
         self.assertEqual(step2[("CA", "CA")], " 4.00")
         self.assertEqual(step2[("O1", "MN1")], " 1.50")
+        self.assertGreaterEqual(len(sent), 2)
+        self.assertIn("value 9.990 sigma 0.020", sent[0])
+        self.assertIn("value 7.000 sigma 0.020", sent[0])
+        self.assertNotIn("atom O5", sent[0])
+        self.assertNotIn("atom O1", sent[0])
+        self.assertNotIn("resi 10", sent[0])
+        self.assertIn("atom O5", sent[1])
+        self.assertIn("value 2.000 sigma 0.020", sent[1])
+        self.assertIn("value 8.660 sigma 0.020", sent[1])
+        self.assertNotIn("atom O1", sent[1])
+        self.assertNotIn("resi 10", sent[1])
+        self.assertAlmostEqual(
+            float(sent[1].split("atom O5", 1)[1].split("value ", 1)[1].split()[0]),
+            placed,
+            places=2,
+        )
 
     def _two_peaks(self, root: Path):
         source = root / "spike.ccp4"
@@ -1815,9 +1870,26 @@ class ReconstructFormTests(unittest.TestCase):
                 {},
                 root,
             )
+            chosen = parse_job(
+                "reconstruct",
+                self._form(root, update_link_distances="on", link_distance_sigma="0.05"),
+                {},
+                root,
+            )
+            with self.assertRaises(FormError):
+                parse_job(
+                    "reconstruct",
+                    self._form(root, update_link_distances="on", link_distance_sigma="0"),
+                    {},
+                    root,
+                )
         self.assertFalse(hidden["update_link_distances"])
+        self.assertEqual(hidden["link_distance_sigma"], 0.02)
         self.assertFalse(off["update_link_distances"])
+        self.assertEqual(off["link_distance_sigma"], 0.02)
         self.assertTrue(on["update_link_distances"])
+        self.assertEqual(on["link_distance_sigma"], 0.02)
+        self.assertEqual(chosen["link_distance_sigma"], 0.05)
 
     def test_an_external_link_file_is_optional_and_must_contain_link_records(self):
         with tempfile.TemporaryDirectory() as tmp:
