@@ -792,9 +792,13 @@
     {% if spec.slug == 'reconstruct' %}
     <div class="summary-actions" id="summary-actions" hidden>
       <button type="button" class="pill solid" id="summary-btn">Prepare summary</button>
-      <label class="summary-resid" for="summary-resid">Residues to visualize in the summary
-        <input id="summary-resid" placeholder="A602,A170,A189,C354" autocomplete="off" spellcheck="false">
-        <span class="hint">Optional. Chain and residue number, comma-separated. Leave this blank to use the site and neighbouring residues. A list here replaces that selection.</span>
+      <label class="summary-resid" for="summary-resid">Site 0 residues, or the only site
+        <input id="summary-resid" placeholder="A602,A170,A189" autocomplete="off" spellcheck="false">
+        <span class="hint">Optional. Chain and residue number, comma-separated. Chain case is kept, so a189 is not A189. Leave this blank to use the PyMOL selection for this site.</span>
+      </label>
+      <label class="summary-resid" for="summary-resid1">Site 1 residues
+        <input id="summary-resid1" placeholder="a189,a170,a332" autocomplete="off" spellcheck="false">
+        <span class="hint">Optional, and used only when two sites were reconstructed. Leave this blank to use the residue named in the site 1 map. A list here is that site’s display, separate from the box above.</span>
       </label>
       <p class="hint">Writes <code>summary/</code> in the output directory. The coordinates and maps there are links to the iteration files. The Maestro project keeps its own copy of the shown residues and of the maps.</p>
       <p class="error" id="summary-error" hidden></p>
@@ -810,5 +814,5 @@
 </script>
 <script src="{{ url_for('static', filename='vendor/ngl-2.5.0.js') }}?v=2"></script>
 <script src="{{ url_for('static', filename='js/sigma-color.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/workflow.js') }}?v=49"></script>
+<script src="{{ url_for('static', filename='js/workflow.js') }}?v=50"></script>
 {% endblock %}

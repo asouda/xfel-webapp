@@ -852,10 +852,12 @@
     const summaryError = document.getElementById("summary-error");
     const summaryResult = document.getElementById("summary-result");
     const summaryResid = document.getElementById("summary-resid");
+    const summaryResid1 = document.getElementById("summary-resid1");
     if (actions) actions.hidden = true;
     if (summaryError) summaryError.hidden = true;
     if (summaryResult) summaryResult.hidden = true;
     if (summaryResid) summaryResid.value = "";
+    if (summaryResid1) summaryResid1.value = "";
   }
 
   function syncSummaryButton(status) {
@@ -871,9 +873,12 @@
       const summaryError = document.getElementById("summary-error");
       const summaryResult = document.getElementById("summary-result");
       const summaryResid = document.getElementById("summary-resid");
+      const summaryResid1 = document.getElementById("summary-resid1");
       const resid = summaryResid ? summaryResid.value.trim() : "";
+      const resid1 = summaryResid1 ? summaryResid1.value.trim() : "";
       summaryButton.disabled = true;
       if (summaryResid) summaryResid.disabled = true;
+      if (summaryResid1) summaryResid1.disabled = true;
       summaryButton.textContent = "Preparing summary";
       if (summaryError) summaryError.hidden = true;
       if (summaryResult) summaryResult.hidden = true;
@@ -881,7 +886,9 @@
         const response = await fetch(`/api/jobs/${jobId}/summary`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(resid ? { resid } : {}),
+          body: JSON.stringify(
+            Object.assign({}, resid ? { resid } : {}, resid1 ? { resid1 } : {})
+          ),
         });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) {
@@ -907,6 +914,7 @@
       } finally {
         summaryButton.disabled = false;
         if (summaryResid) summaryResid.disabled = false;
+        if (summaryResid1) summaryResid1.disabled = false;
         summaryButton.textContent = "Prepare summary";
       }
     });

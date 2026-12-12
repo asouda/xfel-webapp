@@ -169,7 +169,14 @@ class CollectIterationTests(unittest.TestCase):
 
 
 class ResidueTests(unittest.TestCase):
-    def test_pymol_residues_are_read_from_both_sites(self):
+    def test_chain_case_is_kept(self):
+        residues = summary.parse_residues("A416,a189,A416")
+        self.assertEqual(
+            [(residue.chain, residue.resseq) for residue in residues],
+            [("A", 416), ("a", 189)],
+        )
+
+    def test_pymol_residues_for_site_0_ignore_site_1_scripts(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
             first = run / "r-site0-iteration-01"
@@ -177,33 +184,92 @@ class ResidueTests(unittest.TestCase):
             first.mkdir()
             second.mkdir()
             (first / "figure.pml").write_text(
-                "select site, xyz and chain A and resi 416\n",
-                encoding="utf-8",
-            )
-            (second / "figure.pml").write_text(
                 "select site, xyz and chain A and resi 416\n"
                 "select GLU, xyz and chain A and resi 189\n",
                 encoding="utf-8",
             )
-            residues = summary.residues_from_pymol(run)
-        self.assertEqual([str(residue) for residue in residues], ["A416", "A189"])
+            (second / "figure.pml").write_text(
+                "select site, xyz and chain A and resi 416\n"
+                "select other, xyz and chain a and resi 20\n",
+                encoding="utf-8",
+            )
+            site0 = summary.residues_from_pymol(run, site=0)
+        self.assertEqual([str(residue) for residue in site0], ["A416", "A189"])
 
-    def test_a_two_site_map_adds_its_residue_after_the_pymol_list(self):
-        residues = [summary.Residue("A", 416)]
-        slots = [
-            summary.IterationSlot(
-                site=0,
-                step=1,
-                map_file=Path("ext_extended_OEC_A416_10A_site0_step01.map"),
-            ),
-            summary.IterationSlot(
-                site=1,
-                step=1,
-                map_file=Path("ext_extended_GLU_A189_10A_site1_step01.map"),
-            ),
-        ]
-        merged = summary._add_map_residues(residues, slots)
-        self.assertEqual([str(residue) for residue in merged], ["A416", "A189"])
+    def test_site_1_uses_its_map_chain_and_resid1_replaces_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            site0 = run / "r-site0-iteration-01"
+            site1 = run / "r-site1-iteration-01"
+            site0.mkdir()
+            site1.mkdir()
+            (site0 / "figure.pml").write_text(
+                "select site, xyz and chain A and resi 416\n",
+                encoding="utf-8",
+            )
+            (site1 / "figure.pml").write_text(
+                "select site, xyz and chain A and resi 416\n",
+                encoding="utf-8",
+            )
+            _touch(site0, "ext_extended_OEC_A416_10A_site0_step01.map")
+            _touch(site1, "ext_extended_OEC_A416_10A_site1_step01.map")
+            alt = _touch(site1, "ext_extended_GLU_a189_10A_site1_step01.map")
+            _pml(site0, "ext_extended_OEC_A416_10A_site0_step01.map")
+            _pml(site1, "ext_extended_OEC_A416_10A_site1_step01.map")
+            slots = summary.collect_iterations(run)
+            auto = summary._residues_by_site(run, slots, None, None)
+            explicit = summary._residues_by_site(
+                run,
+                slots,
+                summary.parse_residues("A416,A170"),
+                summary.parse_residues("a189,a170", option="--resid1"),
+            )
+        self.assertEqual([str(residue) for residue in auto[0]], ["A416"])
+        self.assertEqual([str(residue) for residue in auto[1]], ["a189"])
+        self.assertEqual(slots[1].map_file, alt)
+        self.assertEqual([str(residue) for residue in explicit[0]], ["A416", "A170"])
+        self.assertEqual([str(residue) for residue in explicit[1]], ["a189", "a170"])
+
+    def test_a_clipped_model_keeps_chain_a_apart_from_chain_A(self):
+        def record(serial, chain, resseq):
+            line = [" "] * 54
+            line[0:6] = list("ATOM  ")
+            line[6:11] = list(f"{serial:5d}")
+            line[12:16] = list(" CA ")
+            line[17:20] = list("ALA")
+            line[21] = chain
+            line[22:26] = list(f"{resseq:4d}")
+            return "".join(line)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "model.pdb"
+            source.write_text(
+                record(1, "A", 416) + "\n" + record(2, "a", 189) + "\nEND\n",
+                encoding="utf-8",
+            )
+            dest = Path(tmp) / "clipped.pdb"
+            filtered = summary.filter_pdb(
+                source, dest, [summary.Residue("a", 189)]
+            )
+            atoms = [
+                line
+                for line in dest.read_text(encoding="utf-8").splitlines()
+                if line.startswith("ATOM")
+            ]
+        self.assertEqual(filtered.natoms, 1)
+        self.assertEqual(len(atoms), 1)
+        self.assertEqual(atoms[0][21], "a")
+        self.assertEqual(int(atoms[0][22:26]), 189)
+
+    def test_resid1_is_rejected_for_one_site(self):
+        slots = [summary.IterationSlot(site=None, step=1)]
+        with self.assertRaises(SystemExit):
+            summary._residues_by_site(
+                Path("."),
+                slots,
+                summary.parse_residues("A416"),
+                summary.parse_residues("a189", option="--resid1"),
+            )
 
 
 class ViewerScriptTests(unittest.TestCase):
@@ -254,6 +320,29 @@ class ViewerScriptTests(unittest.TestCase):
         )
         self.assertIn("ChimeraX has one model", chimera)
         self.assertNotIn("omit_reconstructed_final.pdb", chimera)
+        site1 = summary.IterationSummary(
+            step=1,
+            site=1,
+            added=_pdb("site1_step01_added.pdb"),
+            residues=[summary.Residue("a", 189), summary.Residue("a", 170)],
+        )
+        site0 = summary.IterationSummary(
+            step=1,
+            site=0,
+            added=_pdb("site0_step01_added.pdb"),
+            residues=[summary.Residue("A", 416)],
+        )
+        split = self._write(
+            [site0, site1],
+            False,
+            summary.write_vmd,
+        )
+        self.assertIn("(chain A and resid 416)", split)
+        self.assertIn("(chain a and resid 189) or (chain a and resid 170)", split)
+        self.assertLess(
+            split.index("chain A and resid 416"),
+            split.index("chain a and resid 189"),
+        )
         with_final = self._write(steps, True, summary.write_vmd)
         self.assertGreater(
             with_final.index("load_colored {omit_reconstructed_final.pdb}"),

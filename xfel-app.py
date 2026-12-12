@@ -786,18 +786,26 @@ def job_summary(job_id: str):
     payload = request.get_json(silent=True) or {}
     resid_text = payload.get("resid") if isinstance(payload, dict) else None
     residues = None
+    residues1 = None
     if isinstance(resid_text, str) and resid_text.strip():
         try:
             residues = parse_residues(resid_text)
         except SystemExit as exc:
             message = exc.code if isinstance(exc.code, str) else "The residue list could not be read."
             return jsonify({"error": message}), 400
+    resid1_text = payload.get("resid1") if isinstance(payload, dict) else None
+    if isinstance(resid1_text, str) and resid1_text.strip():
+        try:
+            residues1 = parse_residues(resid1_text, option="--resid1")
+        except SystemExit as exc:
+            message = exc.code if isinstance(exc.code, str) else "The site 1 residue list could not be read."
+            return jsonify({"error": message}), 400
     with _JOBS_LOCK:
         if job.get("summary_running"):
             return jsonify({"error": "A summary is already being written."}), 400
         job["summary_running"] = True
     try:
-        summary = prepare(output_dir, residues)
+        summary = prepare(output_dir, residues, residues1)
     except SystemExit as exc:
         message = exc.code if isinstance(exc.code, str) else "The summary could not be written."
         return jsonify({"error": message}), 400
