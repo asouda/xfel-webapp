@@ -6,14 +6,30 @@ refined model with the newly placed atom, the extended omit-map fragment, and
 the reconstructed final PDB. The coordinates and maps in that folder are
 symbolic links to the run, not copies. VMD and ChimeraX show the residues
 named with ``--resid``, or, when that option is omitted, the residues
-selected in the PyMOL scripts under ``r-iteration-##``. The Maestro project
-stores its own copy of those residues and of each map, so the archive can be
-moved on its own. Iteration files are stored with ``step##`` at the start of
-the name, so the viewers list them as step01, step02, step03, and so on. VMD and ChimeraX scripts in that directory load the reference, then each
-added model and its map, and the reconstructed final model last. The atom
-placed in an iteration is bright green. The final model is not: nothing was
-added in that file. A Maestro project archive has one entry per step, with
-that step's PDB and map.
+selected in the PyMOL scripts under the iteration directories. The Maestro
+project stores its own copy of those residues and of each map, so the archive
+can be moved on its own.
+
+A single-site run is read from ``r-iteration-##``. Those files are stored
+with ``step##`` at the start of the name, so the viewers list them as step01,
+step02, step03, and so on. When that run also wrote a map for an additional
+site, the summary keeps the map of the reconstructed site, which is the map
+the iteration's PyMOL script loads.
+
+A run that reconstructs two sites is read from ``r-site0-iteration-##`` and
+``r-site1-iteration-##``. Summary files are named ``site0_step01``,
+``site1_step01``, and so on. The Maestro project puts each site in its own
+group, and each group holds that site's PDBs and maps. VMD and ChimeraX have
+no entry groups. Their scripts still load every site, site 0 and then site 1,
+and the file names keep each site's steps together. Site 0 uses the map the
+PyMOL script loads. Site 1 uses the other clip, the additional-site map.
+
+The viewer scripts load the reference, then each added model and its map.
+The atom placed in an iteration is bright green. A step that adds no atom is
+not highlighted. For one site, the reconstructed final model is loaded last.
+For two sites, that final model is loaded after both sites only when the run
+wrote an ``r-final`` refinement. A Maestro project archive has one entry per
+step, with that step's PDB and map.
 
 Example::
 
@@ -38,9 +54,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-ADDED_RE = re.compile(r"_refined_added_.+_step(\d+)\.pdb$")
-MAP_RE = re.compile(r"_extended_.+_10A_step(\d+)\.map$")
 ITERATION_RE = re.compile(r"^r-iteration-(\d+)$")
+SITE_ITERATION_RE = re.compile(r"^r-site(\d+)-iteration-(\d+)$")
+# The site tag, when a run reconstructs two sites, sits immediately before
+# the step tag: ``_site0_step01``. A single-site name has only ``_step01``.
+_STEP_TAG_RE = re.compile(r"(?:_site(\d+))?_step(\d+)(?=\.[^.]+$)")
+_ADDED_FILE_RE = re.compile(r"_refined_added_.+_step\d+\.pdb$")
+_REFINED_ONLY_RE = re.compile(r"_refined(?:_site\d+)?_step\d+\.pdb$")
+_MAP_FILE_RE = re.compile(r"_extended_.+_10A(?:_site\d+)?_step\d+\.map$")
+_PML_MAP_RE = re.compile(r'load\s+"([^"]+\.map)"')
+_MAP_RESIDUE_RE = re.compile(
+    r"_([A-Za-z0-9])(\d+)_\d+A(?:_site\d+)?_step\d+\.map$"
+)
 RESIDUE_RE = re.compile(r"^([A-Za-z0-9])(\d+)$")
 # ``select site, xyz and chain A and resi 602`` is how the map app draws a residue.
 PML_RESIDUE_RE = re.compile(
@@ -99,6 +124,21 @@ class IterationSummary:
     step: int
     added: FilteredPdb | None = None
     map_file: MapCopy | None = None
+    # None is a single-site run. Two-site runs number the site 0, then 1.
+    site: int | None = None
+    # False for a residual model, the step that inserted no atom.
+    placed: bool = True
+
+
+@dataclass(frozen=True)
+class IterationSlot:
+    """One iteration's files, before they are linked into the summary."""
+
+    site: int | None
+    step: int
+    added: Path | None = None
+    refined: Path | None = None
+    map_file: Path | None = None
 
 
 def parse_residues(text: str) -> list[Residue]:
@@ -129,23 +169,55 @@ def parse_residues(text: str) -> list[Residue]:
     return residues
 
 
-def residues_from_pymol(run_dir: Path) -> list[Residue]:
-    """Residues drawn by the PyMOL scripts in ``r-iteration-##``.
+def _iteration_folders(run_dir: Path) -> list[tuple[int | None, int, Path]]:
+    """Return ``(site, step, folder)`` in reconstruction order.
 
-    Selections are read in iteration order. A residue is kept the first time
-    it appears, so later scripts that repeat the same site do not reorder it.
+    A single-site run uses ``r-iteration-##`` and site is None. A run that
+    reconstructs two sites uses ``r-site0-iteration-##``, then
+    ``r-site1-iteration-##``.
     """
-    folders: list[tuple[int, Path]] = []
+    found: list[tuple[int | None, int, Path]] = []
     for folder in run_dir.iterdir():
-        match = ITERATION_RE.fullmatch(folder.name)
-        if match is not None and folder.is_dir():
-            folders.append((int(match.group(1)), folder))
+        if not folder.is_dir():
+            continue
+        plain = ITERATION_RE.fullmatch(folder.name)
+        if plain is not None:
+            found.append((None, int(plain.group(1)), folder))
+            continue
+        numbered = SITE_ITERATION_RE.fullmatch(folder.name)
+        if numbered is not None:
+            found.append((int(numbered.group(1)), int(numbered.group(2)), folder))
+    found.sort(
+        key=lambda item: (
+            item[0] is not None,
+            item[0] if item[0] is not None else -1,
+            item[1],
+            item[2].name,
+        )
+    )
+    return found
+
+
+def _is_iteration_dir(name: str) -> bool:
+    return (
+        ITERATION_RE.fullmatch(name) is not None
+        or SITE_ITERATION_RE.fullmatch(name) is not None
+    )
+
+
+def residues_from_pymol(run_dir: Path) -> list[Residue]:
+    """Residues drawn by the PyMOL scripts in the iteration directories.
+
+    Selections are read in reconstruction order. A residue is kept the first
+    time it appears, so later scripts that repeat the same site do not
+    reorder it.
+    """
     scripts: list[Path] = []
-    for _step, folder in sorted(folders):
+    for _site, _step, folder in _iteration_folders(run_dir):
         scripts.extend(sorted(path for path in folder.glob("*.pml") if path.is_file()))
     if not scripts:
         raise SystemExit(
-            "No PyMOL scripts in the r-iteration-## directories of "
+            "No PyMOL scripts in the iteration directories of "
             f"{run_dir}. Pass --resid to name the residues to keep."
         )
     residues: list[Residue] = []
@@ -461,66 +533,196 @@ def _place_pdb(
     return filtered
 
 
-def summary_filename(source_name: str) -> str:
+def summary_filename(source_name: str, site: int | None = None) -> str:
     """Move a trailing ``_step##`` to the front of a summary file name.
 
     ``model_refined_added_MN2_step01.pdb`` becomes
     ``step01_model_refined_added_MN2.pdb``. Names without that suffix, such
     as the light reference, are unchanged. The step number stays zero-padded
-    so step01 sorts before step10.
+    so step01 sorts before step10. A two-site file is prefixed with the site
+    as well, so site 0 sorts before site 1: ``site0_step01_...``.
     """
     match = re.search(r"_step(\d+)(?=\.[^.]+$)", source_name)
     if match is None:
         return source_name
     label = match.group(1).zfill(2)
     remainder = source_name[: match.start()] + source_name[match.end() :]
-    return f"step{label}_{remainder}"
+    if site is None:
+        return f"step{label}_{remainder}"
+    remainder = re.sub(rf"_site{site}(?=\.[^.]+$)", "", remainder)
+    return f"site{site}_step{label}_{remainder}"
 
 
-def _step_number(path: Path, pattern: re.Pattern[str]) -> int | None:
-    match = pattern.search(path.name)
+def _step_tag(name: str) -> tuple[int | None, int] | None:
+    """Site number and step number encoded at the end of an output name."""
+    match = _STEP_TAG_RE.search(name)
     if match is None:
         return None
-    return int(match.group(1))
+    site = int(match.group(1)) if match.group(1) else None
+    return site, int(match.group(2))
 
 
-def collect_iterations(run_dir: Path) -> dict[int, dict[str, Path]]:
-    """Map a step number to its added PDB and extended map."""
-    found: dict[int, dict[str, Path]] = {}
+def _output_role(name: str) -> str | None:
+    """Whether ``name`` is an added PDB, a refined PDB, or a site map."""
+    if _ADDED_FILE_RE.search(name):
+        return "added"
+    if _REFINED_ONLY_RE.search(name):
+        return "refined"
+    if _MAP_FILE_RE.search(name):
+        return "map"
+    return None
 
-    def take(step: int, kind: str, path: Path) -> None:
-        slot = found.setdefault(step, {})
+
+def _loaded_map_names(folder: Path) -> set[str]:
+    """Map file names that the iteration's PyMOL scripts load."""
+    found: set[str] = set()
+    for script in sorted(folder.glob("*.pml")):
+        if not script.is_file():
+            continue
+        text = script.read_text(encoding="utf-8", errors="replace")
+        for match in _PML_MAP_RE.finditer(text):
+            found.add(Path(match.group(1)).name)
+    return found
+
+
+def _choose_map(folder: Path, maps: list[Path], site: int | None) -> Path:
+    """Pick the clip that this iteration searched.
+
+    One map is that clip. When the additional site was also exported, the
+    folder holds two clips that share the step tag. The PyMOL script loads
+    the reconstructed site's clip. Site 1 is searched on the other clip.
+    """
+    if len(maps) == 1:
+        return maps[0]
+    loaded = _loaded_map_names(folder)
+    if site == 1:
+        chosen = [path for path in maps if path.name not in loaded]
+        which = "additional-site map, the clip the PyMOL script does not load"
+    else:
+        chosen = [path for path in maps if path.name in loaded]
+        which = "map loaded by the PyMOL script"
+    if len(chosen) == 1:
+        return chosen[0]
+    listed = "\n  ".join(path.name for path in maps)
+    raise SystemExit(
+        f"{folder.name} has {len(maps)} maps and the {which} "
+        f"could not be chosen:\n  {listed}"
+    )
+
+
+def _residue_from_map_name(name: str) -> Residue | None:
+    """Chain and residue encoded in a Coot fragment name."""
+    match = _MAP_RESIDUE_RE.search(name)
+    if match is None:
+        return None
+    chain = match.group(1)
+    if chain.isalpha():
+        chain = chain.upper()
+    return Residue(chain, int(match.group(2)))
+
+
+def _add_map_residues(
+    residues: list[Residue], slots: list[IterationSlot]
+) -> list[Residue]:
+    """Add the residue named by each chosen map, keeping the existing order.
+
+    Two-site PyMOL scripts select the main site. The additional site's
+    residue is the one in that site's map name.
+    """
+    merged = list(residues)
+    seen = {(residue.chain, residue.resseq) for residue in merged}
+    for slot in slots:
+        if slot.map_file is None:
+            continue
+        residue = _residue_from_map_name(slot.map_file.name)
+        if residue is None:
+            continue
+        key = (residue.chain, residue.resseq)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(residue)
+    return merged
+
+
+def collect_iterations(run_dir: Path) -> list[IterationSlot]:
+    """Added PDBs and searched maps, in reconstruction order.
+
+    A single-site directory contributes its added PDB and its one map. When
+    an additional-site map is present as well, that map is left out. A
+    two-site directory is kept with its own site number, so site 0 step 01
+    and site 1 step 01 stay separate.
+    """
+    pending: dict[tuple[int | None, int], dict[str, Path | list[Path] | None]] = {}
+    order: list[tuple[int | None, int]] = []
+
+    def slot_for(site: int | None, step: int) -> dict[str, Path | list[Path] | None]:
+        key = (site, step)
+        if key not in pending:
+            pending[key] = {"added": None, "refined": None, "map": None}
+            order.append(key)
+        return pending[key]
+
+    def take_one(
+        site: int | None, step: int, kind: str, path: Path
+    ) -> None:
+        slot = slot_for(site, step)
         previous = slot.get(kind)
         if previous is not None and previous != path:
+            if site is None:
+                where = f"Step {step:02d}"
+            else:
+                where = f"Site {site} step {step:02d}"
             raise SystemExit(
-                f"Step {step:02d} has two {kind} files:\n  {previous}\n  {path}"
+                f"{where} has two {kind} files:\n  {previous}\n  {path}"
             )
         slot[kind] = path
 
-    for folder in sorted(run_dir.iterdir()):
-        if not folder.is_dir() or ITERATION_RE.fullmatch(folder.name) is None:
-            continue
-        folder_step = int(ITERATION_RE.fullmatch(folder.name).group(1))
+    for folder_site, folder_step, folder in _iteration_folders(run_dir):
+        maps: list[Path] = []
         for path in sorted(folder.iterdir()):
             if not path.is_file():
                 continue
-            added_step = _step_number(path, ADDED_RE)
-            map_step = _step_number(path, MAP_RE)
-            if added_step is not None:
-                take(added_step, "added", path)
-                file_step = added_step
-            elif map_step is not None:
-                take(map_step, "map", path)
-                file_step = map_step
-            else:
+            role = _output_role(path.name)
+            tagged = _step_tag(path.name)
+            if role is None or tagged is None:
                 continue
-            if file_step != folder_step:
+            file_site, file_step = tagged
+            if file_step != folder_step or file_site != folder_site:
+                tagged_as = (
+                    f"step {file_step:02d}"
+                    if file_site is None
+                    else f"site {file_site} step {file_step:02d}"
+                )
                 print(
                     f"warning: {path.name} is in {folder.name} "
-                    f"but its step number is {file_step:02d}",
+                    f"but its tag is {tagged_as}",
                     file=sys.stderr,
                 )
-    return found
+            if role == "map":
+                maps.append(path)
+                continue
+            take_one(folder_site, folder_step, role, path)
+        if maps:
+            chosen = _choose_map(folder, maps, folder_site)
+            take_one(folder_site, folder_step, "map", chosen)
+
+    slots: list[IterationSlot] = []
+    for site, step in order:
+        raw = pending[(site, step)]
+        added = raw.get("added")
+        refined = raw.get("refined")
+        chosen_map = raw.get("map")
+        slots.append(
+            IterationSlot(
+                site=site,
+                step=step,
+                added=added if isinstance(added, Path) else None,
+                refined=refined if isinstance(refined, Path) else None,
+                map_file=chosen_map if isinstance(chosen_map, Path) else None,
+            )
+        )
+    return slots
 
 
 def collect_finals(run_dir: Path) -> list[Path]:
@@ -532,11 +734,18 @@ def collect_finals(run_dir: Path) -> list[Path]:
     )
 
 
-def _map_caption(step: int, item: MapCopy) -> str:
+def _step_phrase(step: int, site: int | None = None) -> str:
+    """Label used in viewer comments. A single site stays ``step 01``."""
+    if site is None:
+        return f"step {step:02d}"
+    return f"site {site} step {step:02d}"
+
+
+def _map_caption(step: int, item: MapCopy, site: int | None = None) -> str:
     """One-line description of the contour used for a summary map."""
     maximum = item.sigma + 1.0
     return (
-        f"# step {step:02d} map: {item.sigma:.4g} sigma "
+        f"# {_step_phrase(step, site)} map: {item.sigma:.4g} sigma "
         f"(1 below the maximum {maximum:.4g}), "
         f"sd={item.stdev:.6g}, level={item.level:.6g}"
     )
@@ -602,6 +811,7 @@ def write_vmd(
     steps: list[IterationSummary],
     finals: list[FilteredPdb],
     residues: list[Residue],
+    include_final: bool = True,
 ) -> None:
     lines = [
         "# loadVMD.cmd",
@@ -745,28 +955,44 @@ def write_vmd(
             f"load_added {_tcl_quote(_data_name(pdb.path))} {selection} {serial}"
         )
 
+    if any(step.site is not None for step in steps):
+        lines.extend([
+            "# More than one site was reconstructed. VMD has one molecule",
+            "# list, so each file name starts with the site (site0_step01).",
+            "# Site 0 is loaded, then site 1. A step that adds no atom is",
+            "# that site's residual model. The reconstructed final model is",
+            "# loaded after both sites only when the run wrote r-final.",
+            "",
+        ])
     base = _tcl_quote(_vmd_selection(residues))
     for reference in references:
         lines.append(
             f"load_reference {_tcl_quote(_data_name(reference.path))} {base}"
         )
     for step in steps:
+        phrase = _step_phrase(step.step, step.site)
         if step.added is not None:
-            load_structure(
-                step.added, f"step {step.step:02d} placed atom", highlight=True
-            )
+            if step.placed:
+                load_structure(step.added, f"{phrase} placed atom", highlight=True)
+            else:
+                load_structure(
+                    step.added,
+                    f"{phrase} residual model, no highlight",
+                    highlight=False,
+                )
         if step.map_file is not None:
-            lines.append(_map_caption(step.step, step.map_file))
+            lines.append(_map_caption(step.step, step.map_file, step.site))
             lines.append(
                 f"load_map {_tcl_quote(_data_name(step.map_file.path))} "
                 f"{step.map_file.level:.8f}"
             )
-    for final in finals:
-        load_structure(
-            final,
-            "reconstructed final, colored by atom name, no highlight",
-            highlight=False,
-        )
+    if include_final:
+        for final in finals:
+            load_structure(
+                final,
+                "reconstructed final, colored by atom name, no highlight",
+                highlight=False,
+            )
     lines.extend([
         "",
         "display resetview",
@@ -809,6 +1035,7 @@ def write_chimerax(
     steps: list[IterationSummary],
     finals: list[FilteredPdb],
     residues: list[Residue],
+    include_final: bool = True,
 ) -> None:
     """Write a ChimeraX command script.
 
@@ -846,6 +1073,15 @@ def write_chimerax(
         "lighting soft",
         "",
     ]
+    if any(step.site is not None for step in steps):
+        lines.extend([
+            "# More than one site was reconstructed. ChimeraX has one model",
+            "# list, so each file name starts with the site (site0_step01).",
+            "# Site 0 is opened, then site 1. A step that adds no atom is",
+            "# that site's residual model. The reconstructed final model is",
+            "# opened after both sites only when the run wrote r-final.",
+            "",
+        ])
     model_id = 1
     for reference in references:
         lines.append(f"open {_cx_quote(_data_name(reference.path))}")
@@ -859,10 +1095,14 @@ def write_chimerax(
         lines.append("")
         model_id += 1
     for step in steps:
+        phrase = _step_phrase(step.step, step.site)
         if step.added is not None:
-            placed = step.added.highlight
-            note = placed.describe() if placed else "no atoms"
-            lines.append(f"# step {step.step:02d} placed atom: {note}")
+            placed = step.added.highlight if step.placed else None
+            if step.placed:
+                note = placed.describe() if placed else "no atoms"
+                lines.append(f"# {phrase} placed atom: {note}")
+            else:
+                lines.append(f"# {phrase} residual model, no highlight")
             lines.append(f"open {_cx_quote(_data_name(step.added.path))}")
             lines.extend(
                 _cx_model_lines(
@@ -877,7 +1117,7 @@ def write_chimerax(
             lines.append("")
             model_id += 1
         if step.map_file is not None:
-            lines.append(_map_caption(step.step, step.map_file))
+            lines.append(_map_caption(step.step, step.map_file, step.site))
             lines.append(f"open {_cx_quote(_data_name(step.map_file.path))}")
             origin = chimerax_map_origin(step.map_file.path)
             # meshLighting false keeps the wireframe white. Lit mesh lines
@@ -885,28 +1125,29 @@ def write_chimerax(
             # The origin puts a cut-out map back on the model. ChimeraX
             # drops that grid index when it is large compared with the
             # cut-out size.
-            placed = ""
+            origin_text = ""
             if origin is not None:
-                placed = " origin " + ",".join(f"{value:.6f}" for value in origin)
+                origin_text = " origin " + ",".join(f"{value:.6f}" for value in origin)
             lines.append(
                 f"volume #{model_id} style mesh color white step 1 "
                 f"level {step.map_file.level:.8f} showOutlineBox false "
-                f"meshLighting false{placed}"
+                f"meshLighting false{origin_text}"
             )
             lines.append("")
             model_id += 1
-    for final in finals:
-        lines.append("# reconstructed final, colored by element, no highlight")
-        lines.append(f"open {_cx_quote(_data_name(final.path))}")
-        lines.extend(
-            _cx_model_lines(
-                model_id,
-                color="byelement",
-                shown=_cx_residue_spec(model_id, residues),
+    if include_final:
+        for final in finals:
+            lines.append("# reconstructed final, colored by element, no highlight")
+            lines.append(f"open {_cx_quote(_data_name(final.path))}")
+            lines.extend(
+                _cx_model_lines(
+                    model_id,
+                    color="byelement",
+                    shown=_cx_residue_spec(model_id, residues),
+                )
             )
-        )
-        lines.append("")
-        model_id += 1
+            lines.append("")
+            model_id += 1
     lines.append("hide pseudobonds")
     lines.append("view")
     lines.append("")
@@ -953,14 +1194,21 @@ def write_maestro_project(
     references: list[FilteredPdb],
     steps: list[IterationSummary],
     finals: list[FilteredPdb],
+    include_final: bool = True,
 ) -> None:
-    """Write a Maestro project archive with one entry per reconstruction step."""
+    """Write a Maestro project archive with one entry per reconstruction step.
+
+    A two-site run puts each site's entries in a group. The reference, and a
+    final refinement when ``include_final`` is set, stay outside those groups.
+    """
     try:
         import schrodinger.infra.mmproj  # noqa: F401
     except ImportError:
-        _write_maestro_project_via_schrodinger(path, references, steps, finals)
+        _write_maestro_project_via_schrodinger(
+            path, references, steps, finals, include_final
+        )
         return
-    _write_maestro_project(path, references, steps, finals)
+    _write_maestro_project(path, references, steps, finals, include_final)
 
 
 def _atom_payload(record: AtomRecord | None) -> dict | None:
@@ -1002,6 +1250,7 @@ def _maestro_payload(
     references: list[FilteredPdb],
     steps: list[IterationSummary],
     finals: list[FilteredPdb],
+    include_final: bool = True,
 ) -> dict:
     """Plain data the Schrödinger process can rebuild without pickle."""
     return {
@@ -1010,12 +1259,15 @@ def _maestro_payload(
         "steps": [
             {
                 "step": item.step,
+                "site": item.site,
+                "placed": item.placed,
                 "added": None if item.added is None else _pdb_payload(item.added),
                 "map_file": _map_payload(item.map_file),
             }
             for item in steps
         ],
         "finals": [_pdb_payload(item) for item in finals],
+        "include_final": include_final,
     }
 
 
@@ -1055,18 +1307,26 @@ def _map_from_payload(data: dict | None) -> MapCopy | None:
 
 def _maestro_from_payload(
     payload: dict,
-) -> tuple[Path, list[FilteredPdb], list[IterationSummary], list[FilteredPdb]]:
+) -> tuple[Path, list[FilteredPdb], list[IterationSummary], list[FilteredPdb], bool]:
     references = [_pdb_from_payload(item) for item in payload["references"]]
     steps = [
         IterationSummary(
             step=item["step"],
+            site=item.get("site"),
+            placed=item.get("placed", True),
             added=None if item["added"] is None else _pdb_from_payload(item["added"]),
             map_file=_map_from_payload(item["map_file"]),
         )
         for item in payload["steps"]
     ]
     finals = [_pdb_from_payload(item) for item in payload["finals"]]
-    return Path(payload["archive"]), references, steps, finals
+    return (
+        Path(payload["archive"]),
+        references,
+        steps,
+        finals,
+        bool(payload.get("include_final", True)),
+    )
 
 
 def _write_maestro_project_via_schrodinger(
@@ -1074,6 +1334,7 @@ def _write_maestro_project_via_schrodinger(
     references: list[FilteredPdb],
     steps: list[IterationSummary],
     finals: list[FilteredPdb],
+    include_final: bool = True,
 ) -> None:
     runner = _schrodinger_run()
     if runner is None:
@@ -1085,7 +1346,7 @@ def _write_maestro_project_via_schrodinger(
     # Schrödinger's python imports this file as a module and cannot resolve that.
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
         json.dump(
-            _maestro_payload(path, references, steps, finals),
+            _maestro_payload(path, references, steps, finals, include_final),
             handle,
         )
         payload = handle.name
@@ -1094,9 +1355,10 @@ def _write_maestro_project_via_schrodinger(
         f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
         "import prepare_reconstruction_summary as tool\n"
         "payload = json.load(open(os.environ['XFEL_MAESTRO_PAYLOAD']))\n"
-        "archive, references, steps, finals = "
+        "archive, references, steps, finals, include_final = "
         "tool._maestro_from_payload(payload)\n"
-        "tool._write_maestro_project(archive, references, steps, finals)\n"
+        "tool._write_maestro_project("
+        "archive, references, steps, finals, include_final)\n"
     )
     env = os.environ.copy()
     env["XFEL_MAESTRO_PAYLOAD"] = payload
@@ -1188,11 +1450,21 @@ def _import_entry(
     return proj.importStructure(model, name=title)
 
 
+def _maestro_group(project, row, site: int, titled: set[int]) -> None:
+    """Move one row into the group for ``site``, creating the group if needed."""
+    group_id = f"site{site}"
+    row.moveToGroup(group_id)
+    if site not in titled:
+        project.groups[group_id].title = f"Site {site}"
+        titled.add(site)
+
+
 def _write_maestro_project(
     path: Path,
     references: list[FilteredPdb],
     steps: list[IterationSummary],
     finals: list[FilteredPdb],
+    include_final: bool = True,
 ) -> None:
     from schrodinger import project
     from schrodinger.infra import mm, mmproj, mmsurf
@@ -1206,6 +1478,7 @@ def _write_maestro_project(
         handle = mmproj.mmproj_project_new(str(project_dir))
         opened = project.Project(project_handle=handle)
         reference_row = None
+        grouped: set[int] = set()
         for reference in references:
             reference_row = _import_entry(
                 opened, reference, "reference", silver=True, highlight=False
@@ -1214,7 +1487,7 @@ def _write_maestro_project(
         final_used = False
         for step in steps:
             model = step.added
-            highlight = True
+            highlight = step.placed
             if model is None and step.map_file is not None and finals:
                 model = finals[-1]
                 highlight = False
@@ -1225,15 +1498,18 @@ def _write_maestro_project(
             row = _import_entry(
                 opened, model, title, silver=False, highlight=highlight
             )
+            if step.site is not None:
+                _maestro_group(opened, row, step.site, grouped)
             vertices = 0
             if step.map_file is not None:
                 vertices = _add_map(opened, row, step.map_file, f"{title} map")
             note = "" if highlight else ", no highlight"
+            label = title if step.site is None else f"site {step.site} {title}"
             print(
-                f"maestro: {title} ({model.path.name}{note}, "
+                f"maestro: {label} ({model.path.name}{note}, "
                 f"mesh vertices {vertices})"
             )
-        if not final_used:
+        if not final_used and include_final:
             for final in finals:
                 _import_entry(
                     opened, final, "final", silver=False, highlight=False
@@ -1257,7 +1533,7 @@ def prepare(run_dir: Path, residues: list[Residue] | None = None) -> Path:
     run_dir = run_dir.expanduser().resolve()
     if not run_dir.is_dir():
         raise SystemExit(f"Run directory not found: {run_dir}")
-    if ITERATION_RE.match(run_dir.name) and not (run_dir / "inputs").is_dir():
+    if _is_iteration_dir(run_dir.name) and not (run_dir / "inputs").is_dir():
         run_dir = run_dir.parent
     inputs = run_dir / "inputs"
     if not inputs.is_dir():
@@ -1268,13 +1544,21 @@ def prepare(run_dir: Path, residues: list[Residue] | None = None) -> Path:
 
     iterations = collect_iterations(run_dir)
     if not iterations:
-        raise SystemExit(f"No r-iteration-## directories in {run_dir}")
+        raise SystemExit(
+            f"No r-iteration-## or r-site#-iteration-## directories in {run_dir}"
+        )
+    dual = any(slot.site is not None for slot in iterations)
     if residues is None:
         residues = residues_from_pymol(run_dir)
+        if dual:
+            residues = _add_map_residues(residues, iterations)
         print("residues: " + ",".join(str(residue) for residue in residues))
     final_paths = collect_finals(run_dir)
     if not final_paths:
         raise SystemExit(f"No *_reconstructed_final.pdb file in {run_dir}")
+    # One site always loads the reconstructed final. Two sites already show
+    # each site's residual model, so the separate final is the r-final pass.
+    include_final = (not dual) or (run_dir / "r-final").is_dir()
 
     summary = run_dir / "summary"
     summary.mkdir(parents=True, exist_ok=True)
@@ -1290,12 +1574,28 @@ def prepare(run_dir: Path, residues: list[Residue] | None = None) -> Path:
         references, steps, finals = _fill_summary(
             summary, clipped, light_paths, iterations, final_paths, residues
         )
-        write_vmd(summary / "loadVMD.cmd", references, steps, finals, residues)
+        write_vmd(
+            summary / "loadVMD.cmd",
+            references,
+            steps,
+            finals,
+            residues,
+            include_final=include_final,
+        )
         write_chimerax(
-            summary / "loadChimeraX.cmd", references, steps, finals, residues
+            summary / "loadChimeraX.cmd",
+            references,
+            steps,
+            finals,
+            residues,
+            include_final=include_final,
         )
         write_maestro_project(
-            summary / "loadMaestro.prjzip", references, steps, finals
+            summary / "loadMaestro.prjzip",
+            references,
+            steps,
+            finals,
+            include_final=include_final,
         )
     finally:
         shutil.rmtree(clipped, ignore_errors=True)
@@ -1309,7 +1609,7 @@ def _fill_summary(
     summary: Path,
     clipped: Path,
     light_paths: list[Path],
-    iterations: dict[int, dict[str, Path]],
+    iterations: list[IterationSlot],
     final_paths: list[Path],
     residues: list[Residue],
 ) -> tuple[list[FilteredPdb], list[IterationSummary], list[FilteredPdb]]:
@@ -1320,43 +1620,58 @@ def _fill_summary(
         references.append(filtered)
         print(f"reference: {dest.name} ({filtered.natoms} atoms)")
 
+    wanted = {(residue.chain, residue.resseq) for residue in residues}
     steps: list[IterationSummary] = []
-    for step in sorted(iterations):
-        slot = iterations[step]
-        item = IterationSummary(step=step)
-        if "added" in slot:
-            source = slot["added"]
-            dest = summary / summary_filename(source.name)
+    for slot in iterations:
+        item = IterationSummary(step=slot.step, site=slot.site)
+        # A single-site residual has no added PDB here. Maestro attaches
+        # that step's map to the reconstructed final, as before. A two-site
+        # residual keeps the refined model of that site.
+        source = slot.added
+        placed = source is not None
+        if source is None and slot.site is not None:
+            source = slot.refined
+        if source is not None:
+            dest = summary / summary_filename(source.name, slot.site)
             item.added = _place_pdb(
-                source, dest, clipped, residues, keep_newest=True
+                source, dest, clipped, residues, keep_newest=placed
             )
-            placed = (
-                item.added.highlight.describe()
-                if item.added.highlight
-                else "no atoms"
-            )
-            print(
-                f"step {step:02d} added:   {dest.name} "
-                f"({item.added.natoms} atoms, green {placed})"
-            )
-            outside = (
-                item.added.newest_source is not None
-                and (item.added.newest_source.chain, item.added.newest_source.resseq)
-                not in {(residue.chain, residue.resseq) for residue in residues}
-            )
-            if outside:
-                print(
-                    "note: the atom placed in "
-                    f"{source.name} is {item.added.newest_source.describe()}, "
-                    "which is outside --resid. It is kept and highlighted.",
-                    file=sys.stderr,
+            item.placed = placed
+            phrase = _step_phrase(slot.step, slot.site)
+            if placed:
+                described = (
+                    item.added.highlight.describe()
+                    if item.added.highlight
+                    else "no atoms"
                 )
-        if "map" in slot:
-            source = slot["map"]
-            dest = summary / summary_filename(source.name)
-            print(f"step {step:02d} map:     {dest.name}")
+                print(
+                    f"{phrase} added:   {dest.name} "
+                    f"({item.added.natoms} atoms, green {described})"
+                )
+                outside = (
+                    item.added.newest_source is not None
+                    and (item.added.newest_source.chain, item.added.newest_source.resseq)
+                    not in wanted
+                )
+                if outside:
+                    print(
+                        "note: the atom placed in "
+                        f"{source.name} is {item.added.newest_source.describe()}, "
+                        "which is outside --resid. It is kept and highlighted.",
+                        file=sys.stderr,
+                    )
+            else:
+                print(
+                    f"{phrase} model:   {dest.name} "
+                    f"({item.added.natoms} atoms, no highlight)"
+                )
+        if slot.map_file is not None:
+            source = slot.map_file
+            dest = summary / summary_filename(source.name, slot.site)
+            phrase = _step_phrase(slot.step, slot.site)
+            print(f"{phrase} map:     {dest.name}")
             item.map_file = copy_map(source, dest)
-            print(f"         {_map_caption(step, item.map_file)[2:]}")
+            print(f"         {_map_caption(slot.step, item.map_file, slot.site)[2:]}")
         if item.added is None and item.map_file is None:
             continue
         steps.append(item)
@@ -1388,14 +1703,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "run_dir",
         type=Path,
-        help="Reconstruction directory containing inputs/ and r-iteration-##/",
+        help=(
+            "Reconstruction directory containing inputs/ and "
+            "r-iteration-##/ or r-site#-iteration-##/"
+        ),
     )
     parser.add_argument(
         "--resid",
         help=(
             "Residues to keep, as chain id plus residue number, comma-separated. "
             "Example: A602,A170,A189,C354. When omitted, residues are taken from "
-            "the PyMOL scripts in the r-iteration-## directories."
+            "the PyMOL scripts in the iteration directories. A two-site run "
+            "also keeps the residue named in each site's map."
         ),
     )
     args = parser.parse_args(argv)
