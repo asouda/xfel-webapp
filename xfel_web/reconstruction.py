@@ -1031,34 +1031,97 @@ def _step_tag(iteration: int, site: int | None = None) -> str:
     return f"_site{site}_step{iteration:02d}"
 
 
-def write_additional_site_record(output_dir: Path, cfg: dict) -> None:
-    """Save the additional site and its form neighbours for a later summary.
+def _json_ready(value):
+    """A JSON value. Paths become strings and tuples become lists."""
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): _json_ready(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_ready(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
 
-    The iteration PyMOL scripts select the main site, so site 1's neighbouring
-    residues exist only in the reconstruction form. ``inputs/additional_site.json``
-    keeps that list, with chain case unchanged, for the summary when
-    ``--resid1`` is omitted. A run that does not reconstruct the additional
-    site writes nothing.
-    """
-    if not cfg.get("additional_reconstruction"):
-        return
-    site = cfg.get("additional_site")
-    if not isinstance(site, dict) or "chain" not in site or "resi" not in site:
-        return
-    extras = []
-    for item in site.get("extra_residues") or []:
+
+def _neighbour_records(items) -> list[dict]:
+    """Neighbouring residues as stored on the form, with chain case kept."""
+    records = []
+    for item in items or []:
         if not isinstance(item, dict) or "chain" not in item or "resi" not in item:
             continue
-        extras.append({"chain": str(item["chain"]), "resi": int(item["resi"])})
-    payload = {
-        "chain": str(site["chain"]),
-        "resi": int(site["resi"]),
-        "extra_residues": extras,
-    }
+        record = {"chain": str(item["chain"]), "resi": int(item["resi"])}
+        if item.get("label"):
+            record["label"] = str(item["label"])
+        records.append(record)
+    return records
+
+
+def _reconstruction_counts(source: dict | None) -> dict:
+    if not isinstance(source, dict) or "n_atoms" not in source:
+        return {}
+    counts = {"n_atoms": int(source["n_atoms"])}
+    if "density_cutoff" in source:
+        counts["density_cutoff"] = float(source["density_cutoff"])
+    if "candidate_atoms" in source:
+        counts["candidate_atoms"] = source["candidate_atoms"]
+    return counts
+
+
+def sites_from_config(cfg: dict) -> list[dict]:
+    """Site 0, and site 1 when the form defined an additional site."""
+    sites = []
+    if "site_chain" in cfg and "site_resi" in cfg:
+        sites.append(
+            {
+                "index": 0,
+                "chain": str(cfg["site_chain"]),
+                "resi": int(cfg["site_resi"]),
+                "label": str(cfg.get("site_label") or ""),
+                "map_center": cfg.get("map_center"),
+                "map_center_xyz": _json_ready(cfg.get("map_center_xyz")),
+                "extra_residues": _neighbour_records(cfg.get("extra_residues")),
+                **_reconstruction_counts(cfg),
+            }
+        )
+    extra = cfg.get("additional_site")
+    if isinstance(extra, dict) and "chain" in extra and "resi" in extra:
+        record = {
+            "index": 1,
+            "chain": str(extra["chain"]),
+            "resi": int(extra["resi"]),
+            "label": str(extra.get("label") or ""),
+            "map_center": extra.get("map_center"),
+            "map_center_xyz": _json_ready(extra.get("map_center_xyz")),
+            "extra_residues": _neighbour_records(extra.get("extra_residues")),
+            "reconstructed": bool(cfg.get("additional_reconstruction")),
+        }
+        record.update(_reconstruction_counts(cfg.get("additional_reconstruction")))
+        sites.append(record)
+    return sites
+
+
+def write_sites_file(output_dir: Path, sites: list[dict]) -> None:
+    """Write ``inputs/sites.json``."""
     folder = output_dir / "inputs"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "additional_site.json").write_text(
-        json.dumps(payload, indent=2) + "\n",
+    (folder / "sites.json").write_text(
+        json.dumps({"sites": sites}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def write_reconstruction_inputs(output_dir: Path, cfg: dict) -> None:
+    """Save both sites and the parsed form before any iteration runs.
+
+    ``inputs/sites.json`` is the site chain, residue, label, map center, and
+    neighbouring residues for each site. Chain case is kept. ``inputs/form_inputs.json``
+    is the configuration the reconstruction started from, for a later report.
+    """
+    write_sites_file(output_dir, sites_from_config(cfg))
+    folder = output_dir / "inputs"
+    (folder / "form_inputs.json").write_text(
+        json.dumps(_json_ready(cfg), indent=2) + "\n",
         encoding="utf-8",
     )
 
@@ -1462,8 +1525,7 @@ def run_reconstruct(cfg: dict, emit, pause=None, omit_runner=None, report_step=N
 
     plan = _reconstruction_plan(cfg)
     dual = len(plan) > 1
-    if dual:
-        write_additional_site_record(output_dir, cfg)
+    write_reconstruction_inputs(output_dir, cfg)
     added: list[dict] = []
     excluded: set[tuple] = set()
     extras: list[tuple[str, Path]] = []

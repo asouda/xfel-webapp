@@ -10,7 +10,7 @@ residues named with ``--resid``, or, when that option is omitted, the
 residues selected in the PyMOL scripts. A two-site run draws each site with
 its own list: ``--resid`` for site 0 and ``--resid1`` for site 1. When
 ``--resid1`` is omitted, site 1 is the additional site plus the neighbouring
-residues saved from the reconstruction form in ``inputs/additional_site.json``.
+residues saved from the reconstruction form in ``inputs/sites.json``.
 The Maestro project stores its own copy of those residues and of each map, so
 the archive can be moved on its own.
 
@@ -210,6 +210,18 @@ def _is_iteration_dir(name: str) -> bool:
         ITERATION_RE.fullmatch(name) is not None
         or SITE_ITERATION_RE.fullmatch(name) is not None
     )
+
+
+def run_directory(path: Path) -> Path:
+    """The reconstruction directory, even when ``path`` is one iteration folder.
+
+    The web result records the last iteration directory. The residue record
+    and ``inputs/`` live in the parent of that folder.
+    """
+    path = path.expanduser().resolve()
+    if _is_iteration_dir(path.name) and not (path / "inputs").is_dir():
+        return path.parent
+    return path
 
 
 def residues_from_pymol(run_dir: Path, *, site: int | None = None) -> list[Residue]:
@@ -631,8 +643,8 @@ def _residue_from_map_name(name: str) -> Residue | None:
     return Residue(match.group(1), int(match.group(2)))
 
 
-def residues_from_additional_site(record: dict) -> list[Residue]:
-    """The additional site, then its neighbouring residues, with chain case kept."""
+def residues_from_site_record(record: dict) -> list[Residue]:
+    """One site, then its neighbouring residues, with chain case kept."""
     residues: list[Residue] = []
     seen: set[tuple[str, int]] = set()
 
@@ -656,9 +668,7 @@ def residues_from_additional_site(record: dict) -> list[Residue]:
     return residues
 
 
-def _additional_site_record(run_dir: Path) -> dict | None:
-    """Form record written by a two-site reconstruction, if this run has one."""
-    path = run_dir / "inputs" / "additional_site.json"
+def _read_json_object(path: Path) -> dict | None:
     if not path.is_file():
         return None
     try:
@@ -666,6 +676,24 @@ def _additional_site_record(run_dir: Path) -> dict | None:
     except (OSError, UnicodeError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _recorded_site(run_dir: Path, index: int) -> dict | None:
+    """One site from ``inputs/sites.json``.
+
+    A run saved before that file existed may still have site 1 in
+    ``inputs/additional_site.json``.
+    """
+    data = _read_json_object(run_dir / "inputs" / "sites.json")
+    if data:
+        for site in data.get("sites") or []:
+            if isinstance(site, dict) and site.get("index") == index:
+                return site
+    if index == 1:
+        legacy = _read_json_object(run_dir / "inputs" / "additional_site.json")
+        if legacy and "chain" in legacy:
+            return legacy
+    return None
 
 
 def _merge_residues(first: list[Residue], second: list[Residue]) -> list[Residue]:
@@ -715,8 +743,8 @@ def _residues_by_site(
     argument is omitted. Two sites keep those lists apart. Site 0 uses
     ``--resid`` or the PyMOL selection in ``r-site0-iteration-##``. Site 1
     uses ``--resid1``. When ``--resid1`` is omitted, site 1 is the additional
-    site and the neighbouring residues in ``inputs/additional_site.json``,
-    then any residue named in the site 1 map that is not already listed.
+    site and the neighbouring residues in ``inputs/sites.json``, then any
+    residue named in the site 1 map that is not already listed.
     The PyMOL scripts select site 0, so they are not the source for site 1.
     """
     present = sorted(
@@ -748,12 +776,12 @@ def _residues_by_site(
         if residues1 is not None:
             chosen_sites[1] = residues1
         else:
-            recorded = residues_from_additional_site(_additional_site_record(run_dir) or {})
+            recorded = residues_from_site_record(_recorded_site(run_dir, 1) or {})
             chosen_sites[1] = _merge_residues(recorded, _residues_from_site_maps(slots, 1))
             if not chosen_sites[1]:
                 raise SystemExit(
                     "Site 1 residues were not found in the map file names "
-                    "or in inputs/additional_site.json. "
+                    "or in inputs/sites.json. "
                     "Pass --resid1, for example a189,a170."
                 )
         _print_residues("residues site 1", chosen_sites[1])
@@ -1697,11 +1725,9 @@ def prepare(
     residues: list[Residue] | None = None,
     residues1: list[Residue] | None = None,
 ) -> Path:
-    run_dir = run_dir.expanduser().resolve()
+    run_dir = run_directory(run_dir)
     if not run_dir.is_dir():
         raise SystemExit(f"Run directory not found: {run_dir}")
-    if _is_iteration_dir(run_dir.name) and not (run_dir / "inputs").is_dir():
-        run_dir = run_dir.parent
     inputs = run_dir / "inputs"
     if not inputs.is_dir():
         raise SystemExit(f"No inputs directory in {run_dir}")

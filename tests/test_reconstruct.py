@@ -40,7 +40,7 @@ from xfel_web.reconstruction import (
     write_cross_sections,
     format_duration,
     write_reconstruction_table,
-    write_additional_site_record,
+    write_reconstruction_inputs,
 )
 
 
@@ -671,6 +671,8 @@ class LoopTests(unittest.TestCase):
                 initial_refmac_ncyc=8,
                 cycle_counts=cycles,
             )
+            self.assertTrue((root / "out" / "inputs" / "sites.json").is_file())
+            self.assertTrue((root / "out" / "inputs" / "form_inputs.json").is_file())
         self.assertEqual(cycles, [8, 2])
 
     def test_the_finished_model_is_refined_after_every_site(self):
@@ -2186,29 +2188,52 @@ class PymolScriptTests(unittest.TestCase):
                 module._job_path(job_id).unlink(missing_ok=True)
 
 
-class AdditionalSiteRecordTests(unittest.TestCase):
-    def test_a_two_site_run_saves_the_site_and_its_neighbours(self):
+class ReconstructionInputTests(unittest.TestCase):
+    def test_both_sites_and_the_form_are_saved(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
-            write_additional_site_record(
+            reference = run / "reference.pdb"
+            write_reconstruction_inputs(
                 run,
                 {
-                    "additional_reconstruction": {"n_atoms": 1},
+                    "output_dir": run,
+                    "site_chain": "A",
+                    "site_resi": 602,
+                    "site_label": "OEX",
+                    "map_center": "residue",
+                    "map_center_xyz": None,
+                    "extra_residues": [
+                        {"chain": "A", "resi": 170, "label": "ASP"},
+                    ],
+                    "n_atoms": 27,
+                    "density_cutoff": 4.0,
+                    "candidate_atoms": "missing",
+                    "files": {"light_pdb": reference},
                     "additional_site": {
                         "chain": "a",
-                        "resi": 189,
-                        "label": "GLU",
+                        "resi": 602,
+                        "label": "OEO",
+                        "map_center": "xyz",
+                        "map_center_xyz": (1.0, 2.0, 3.5),
                         "extra_residues": [
-                            {"chain": "a", "resi": 170, "label": "HIS170"},
-                            {"chain": "A", "resi": 189, "label": "GLU189"},
+                            {"chain": "a", "resi": 170, "label": "ASP"},
+                            {"chain": "A", "resi": 189, "label": "GLU"},
                         ],
+                    },
+                    "additional_reconstruction": {
+                        "n_atoms": 12,
+                        "density_cutoff": 3.5,
+                        "candidate_atoms": "all",
                     },
                 },
             )
-            saved = json.loads((run / "inputs" / "additional_site.json").read_text())
-            write_additional_site_record(
+            sites = json.loads((run / "inputs" / "sites.json").read_text())
+            form = json.loads((run / "inputs" / "form_inputs.json").read_text())
+            write_reconstruction_inputs(
                 run,
                 {
+                    "site_chain": "A",
+                    "site_resi": 602,
                     "additional_site": {
                         "chain": "a",
                         "resi": 189,
@@ -2216,11 +2241,22 @@ class AdditionalSiteRecordTests(unittest.TestCase):
                     },
                 },
             )
-            kept = json.loads((run / "inputs" / "additional_site.json").read_text())
-        self.assertEqual(saved["chain"], "a")
-        self.assertEqual(saved["resi"], 189)
+            kept = json.loads((run / "inputs" / "sites.json").read_text())
+        self.assertEqual([site["index"] for site in sites["sites"]], [0, 1])
+        self.assertEqual(sites["sites"][0]["chain"], "A")
+        self.assertEqual(sites["sites"][0]["extra_residues"], [{"chain": "A", "resi": 170, "label": "ASP"}])
+        self.assertEqual(sites["sites"][1]["chain"], "a")
+        self.assertEqual(sites["sites"][1]["map_center_xyz"], [1.0, 2.0, 3.5])
+        self.assertTrue(sites["sites"][1]["reconstructed"])
+        self.assertEqual(sites["sites"][1]["n_atoms"], 12)
         self.assertEqual(
-            saved["extra_residues"],
-            [{"chain": "a", "resi": 170}, {"chain": "A", "resi": 189}],
+            sites["sites"][1]["extra_residues"],
+            [
+                {"chain": "a", "resi": 170, "label": "ASP"},
+                {"chain": "A", "resi": 189, "label": "GLU"},
+            ],
         )
-        self.assertEqual(kept, saved)
+        self.assertEqual(form["files"]["light_pdb"], str(reference))
+        self.assertEqual(form["site_chain"], "A")
+        self.assertFalse(kept["sites"][1]["reconstructed"])
+        self.assertNotIn("n_atoms", kept["sites"][1])

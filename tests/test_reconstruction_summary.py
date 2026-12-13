@@ -60,6 +60,14 @@ class SummaryNameTests(unittest.TestCase):
             "site1_step02_obs_DELFWT_omit_extended_GLU_A189_10A.map",
         )
 
+    def test_an_iteration_folder_resolves_to_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            iteration = run / "r-site1-iteration-28"
+            iteration.mkdir()
+            self.assertEqual(summary.run_directory(iteration), run.resolve())
+            self.assertEqual(summary.run_directory(run), run.resolve())
+
 
 class CollectIterationTests(unittest.TestCase):
     def test_one_site_and_one_map_is_unchanged(self):
@@ -244,16 +252,21 @@ class ResidueTests(unittest.TestCase):
             _pml(site0, "ext_extended_OEC_A416_10A_site0_step01.map")
             _pml(site1, "ext_extended_OEC_A416_10A_site1_step01.map")
             record = {
-                "chain": "a",
-                "resi": 189,
-                "extra_residues": [
-                    {"chain": "a", "resi": 170, "label": "HIS170"},
-                    {"chain": "A", "resi": 189, "label": "GLU189"},
-                ],
+                "sites": [
+                    {
+                        "index": 1,
+                        "chain": "a",
+                        "resi": 189,
+                        "extra_residues": [
+                            {"chain": "a", "resi": 170, "label": "HIS170"},
+                            {"chain": "A", "resi": 189, "label": "GLU189"},
+                        ],
+                    }
+                ]
             }
             inputs = run / "inputs"
             inputs.mkdir()
-            (inputs / "additional_site.json").write_text(
+            (inputs / "sites.json").write_text(
                 json.dumps(record) + "\n",
                 encoding="utf-8",
             )
