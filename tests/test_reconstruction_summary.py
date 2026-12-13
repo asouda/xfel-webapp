@@ -1,5 +1,6 @@
 """How the reconstruction summary reads one site, an extra map, and two sites."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -229,6 +230,46 @@ class ResidueTests(unittest.TestCase):
         self.assertEqual(slots[1].map_file, alt)
         self.assertEqual([str(residue) for residue in explicit[0]], ["A416", "A170"])
         self.assertEqual([str(residue) for residue in explicit[1]], ["a189", "a170"])
+
+    def test_site_1_default_includes_form_neighbours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            site0 = run / "r-site0-iteration-01"
+            site1 = run / "r-site1-iteration-01"
+            site0.mkdir()
+            site1.mkdir()
+            _touch(site0, "ext_extended_OEC_A416_10A_site0_step01.map")
+            _touch(site1, "ext_extended_OEC_A416_10A_site1_step01.map")
+            _touch(site1, "ext_extended_GLU_a189_10A_site1_step01.map")
+            _pml(site0, "ext_extended_OEC_A416_10A_site0_step01.map")
+            _pml(site1, "ext_extended_OEC_A416_10A_site1_step01.map")
+            record = {
+                "chain": "a",
+                "resi": 189,
+                "extra_residues": [
+                    {"chain": "a", "resi": 170, "label": "HIS170"},
+                    {"chain": "A", "resi": 189, "label": "GLU189"},
+                ],
+            }
+            inputs = run / "inputs"
+            inputs.mkdir()
+            (inputs / "additional_site.json").write_text(
+                json.dumps(record) + "\n",
+                encoding="utf-8",
+            )
+            slots = summary.collect_iterations(run)
+            auto = summary._residues_by_site(run, slots, None, None)
+            explicit = summary._residues_by_site(
+                run,
+                slots,
+                None,
+                summary.parse_residues("a332", option="--resid1"),
+            )
+        self.assertEqual(
+            [str(residue) for residue in auto[1]],
+            ["a189", "a170", "A189"],
+        )
+        self.assertEqual([str(residue) for residue in explicit[1]], ["a332"])
 
     def test_a_clipped_model_keeps_chain_a_apart_from_chain_A(self):
         def record(serial, chain, resseq):

@@ -8,9 +8,11 @@ symbolic links to the run, not copies. Chain ids keep the case stored in the
 PDB file, so chain ``a`` is not chain ``A``. VMD and ChimeraX show the
 residues named with ``--resid``, or, when that option is omitted, the
 residues selected in the PyMOL scripts. A two-site run draws each site with
-its own list: ``--resid`` for site 0 and ``--resid1`` for site 1. The Maestro
-project stores its own copy of those residues and of each map, so the archive
-can be moved on its own.
+its own list: ``--resid`` for site 0 and ``--resid1`` for site 1. When
+``--resid1`` is omitted, site 1 is the additional site plus the neighbouring
+residues saved from the reconstruction form in ``inputs/additional_site.json``.
+The Maestro project stores its own copy of those residues and of each map, so
+the archive can be moved on its own.
 
 A single-site run is read from ``r-iteration-##``. Those files are stored
 with ``step##`` at the start of the name, so the viewers list them as step01,
@@ -629,6 +631,56 @@ def _residue_from_map_name(name: str) -> Residue | None:
     return Residue(match.group(1), int(match.group(2)))
 
 
+def residues_from_additional_site(record: dict) -> list[Residue]:
+    """The additional site, then its neighbouring residues, with chain case kept."""
+    residues: list[Residue] = []
+    seen: set[tuple[str, int]] = set()
+
+    def add(chain, resi) -> None:
+        if not isinstance(chain, str) or len(chain) != 1:
+            return
+        try:
+            number = int(resi)
+        except (TypeError, ValueError):
+            return
+        key = (chain, number)
+        if key in seen:
+            return
+        seen.add(key)
+        residues.append(Residue(chain, number))
+
+    add(record.get("chain"), record.get("resi"))
+    for item in record.get("extra_residues") or []:
+        if isinstance(item, dict):
+            add(item.get("chain"), item.get("resi"))
+    return residues
+
+
+def _additional_site_record(run_dir: Path) -> dict | None:
+    """Form record written by a two-site reconstruction, if this run has one."""
+    path = run_dir / "inputs" / "additional_site.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _merge_residues(first: list[Residue], second: list[Residue]) -> list[Residue]:
+    """``first``, then any residue in ``second`` that is not already listed."""
+    merged: list[Residue] = []
+    seen: set[tuple[str, int]] = set()
+    for residue in first + second:
+        key = (residue.chain, residue.resseq)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(residue)
+    return merged
+
+
 def _residues_from_site_maps(slots: list[IterationSlot], site: int) -> list[Residue]:
     """Residues named by the maps searched for one site, in step order."""
     residues: list[Residue] = []
@@ -662,9 +714,10 @@ def _residues_by_site(
     One site uses ``residues`` (``--resid``), or the PyMOL selection when that
     argument is omitted. Two sites keep those lists apart. Site 0 uses
     ``--resid`` or the PyMOL selection in ``r-site0-iteration-##``. Site 1
-    uses ``--resid1``. When ``--resid1`` is omitted, site 1 uses the residue
-    named in its map, which is the additional site, not the PyMOL selection.
-    Those scripts select site 0.
+    uses ``--resid1``. When ``--resid1`` is omitted, site 1 is the additional
+    site and the neighbouring residues in ``inputs/additional_site.json``,
+    then any residue named in the site 1 map that is not already listed.
+    The PyMOL scripts select site 0, so they are not the source for site 1.
     """
     present = sorted(
         {slot.site for slot in slots if slot.site is not None},
@@ -695,10 +748,12 @@ def _residues_by_site(
         if residues1 is not None:
             chosen_sites[1] = residues1
         else:
-            chosen_sites[1] = _residues_from_site_maps(slots, 1)
+            recorded = residues_from_additional_site(_additional_site_record(run_dir) or {})
+            chosen_sites[1] = _merge_residues(recorded, _residues_from_site_maps(slots, 1))
             if not chosen_sites[1]:
                 raise SystemExit(
-                    "Site 1 residues were not found in the map file names. "
+                    "Site 1 residues were not found in the map file names "
+                    "or in inputs/additional_site.json. "
                     "Pass --resid1, for example a189,a170."
                 )
         _print_residues("residues site 1", chosen_sites[1])
@@ -1838,8 +1893,8 @@ def main(argv: list[str] | None = None) -> None:
         help=(
             "Residues to keep for site 1 when two sites were reconstructed. "
             "Same form as --resid. Example: a189,a170,a332. When omitted, "
-            "site 1 uses the residue named in its map. A one-site run rejects "
-            "this option."
+            "site 1 is the additional site and the neighbouring residues saved "
+            "from the reconstruction form. A one-site run rejects this option."
         ),
     )
     args = parser.parse_args(argv)

@@ -26,7 +26,7 @@ from prepare_reconstruction_summary import parse_residues, prepare
 from xfel_web.forms import FormError, decompress_gzip, parse_job
 from xfel_web.interrupt import CalculationStopped, Interrupt, activate, deactivate
 from xfel_web.pipelines import RUNNERS
-from xfel_web.reconstruction import format_duration
+from xfel_web.reconstruction import format_duration, write_additional_site_record
 
 WEB_ROOT = Path(__file__).resolve().parent
 RUNTIME = WEB_ROOT / "runtime" / "jobs"
@@ -771,6 +771,35 @@ def job_snapshot(job_id: str):
     return jsonify({"path": str(dest), "name": dest.name})
 
 
+def _remember_additional_site(output_dir: Path, job: dict) -> None:
+    """Write the form's site 1 neighbours when this run did not save them.
+
+    A reconstruction started after this record existed already has
+    ``inputs/additional_site.json``. An earlier run still has the same list
+    on the job: the parsed form while the server is up, or the viewer scene
+    saved with the result.
+    """
+    if (output_dir / "inputs" / "additional_site.json").is_file():
+        return
+    config = job.get("config") or {}
+    site = config.get("additional_site") if config.get("additional_reconstruction") else None
+    if not isinstance(site, dict):
+        additional = ((job.get("result") or {}).get("viewer") or {}).get("additional") or {}
+        recorded = additional.get("site")
+        if isinstance(recorded, dict):
+            site = {
+                "chain": recorded.get("chain"),
+                "resi": recorded.get("resi"),
+                "extra_residues": additional.get("extra_residues") or [],
+            }
+    if not isinstance(site, dict):
+        return
+    write_additional_site_record(
+        output_dir,
+        {"additional_reconstruction": True, "additional_site": site},
+    )
+
+
 @app.post("/api/jobs/<job_id>/summary")
 def job_summary(job_id: str):
     """Write summary/ for a finished reconstruction, including the Maestro archive."""
@@ -800,6 +829,8 @@ def job_summary(job_id: str):
         except SystemExit as exc:
             message = exc.code if isinstance(exc.code, str) else "The site 1 residue list could not be read."
             return jsonify({"error": message}), 400
+    elif residues1 is None:
+        _remember_additional_site(output_dir, job)
     with _JOBS_LOCK:
         if job.get("summary_running"):
             return jsonify({"error": "A summary is already being written."}), 400

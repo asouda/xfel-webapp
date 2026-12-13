@@ -1,6 +1,7 @@
 """Reconstruction workflow: peak placement, atom insertion, and the form."""
 
 import csv
+import json
 import math
 import shutil
 import tempfile
@@ -39,6 +40,7 @@ from xfel_web.reconstruction import (
     write_cross_sections,
     format_duration,
     write_reconstruction_table,
+    write_additional_site_record,
 )
 
 
@@ -2182,3 +2184,43 @@ class PymolScriptTests(unittest.TestCase):
             finally:
                 module._JOBS.pop(job_id, None)
                 module._job_path(job_id).unlink(missing_ok=True)
+
+
+class AdditionalSiteRecordTests(unittest.TestCase):
+    def test_a_two_site_run_saves_the_site_and_its_neighbours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            write_additional_site_record(
+                run,
+                {
+                    "additional_reconstruction": {"n_atoms": 1},
+                    "additional_site": {
+                        "chain": "a",
+                        "resi": 189,
+                        "label": "GLU",
+                        "extra_residues": [
+                            {"chain": "a", "resi": 170, "label": "HIS170"},
+                            {"chain": "A", "resi": 189, "label": "GLU189"},
+                        ],
+                    },
+                },
+            )
+            saved = json.loads((run / "inputs" / "additional_site.json").read_text())
+            write_additional_site_record(
+                run,
+                {
+                    "additional_site": {
+                        "chain": "a",
+                        "resi": 189,
+                        "extra_residues": [{"chain": "a", "resi": 1}],
+                    },
+                },
+            )
+            kept = json.loads((run / "inputs" / "additional_site.json").read_text())
+        self.assertEqual(saved["chain"], "a")
+        self.assertEqual(saved["resi"], 189)
+        self.assertEqual(
+            saved["extra_residues"],
+            [{"chain": "a", "resi": 170}, {"chain": "A", "resi": 189}],
+        )
+        self.assertEqual(kept, saved)
