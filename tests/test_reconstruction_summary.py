@@ -4,8 +4,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-import prepare_reconstruction_summary as summary
+import prepare_summary as summary
 
 
 def _touch(folder: Path, name: str) -> Path:
@@ -402,6 +403,255 @@ class ViewerScriptTests(unittest.TestCase):
             with_final.index("load_colored {omit_reconstructed_final.pdb}"),
             with_final.index("site 1 step 01"),
         )
+
+
+class MaestroCommandTests(unittest.TestCase):
+    def _write(self, steps, include_final, residues=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "loadMaestro.cmd"
+            reference = _pdb("light_ref.pdb")
+            final = _pdb("omit_reconstructed_final.pdb")
+            summary.write_maestro_commands(
+                path,
+                [reference],
+                steps,
+                [final],
+                residues or [summary.Residue("A", 416)],
+                include_final,
+            )
+            return path.read_text(encoding="utf-8")
+
+    def test_a_single_site_script_colors_the_placed_atom_and_the_mesh(self):
+        placed = summary.FilteredPdb(
+            path=Path("step01_added.pdb"),
+            natoms=2,
+            highlight=summary.AtomRecord("A", 416, "GLU", "OE1", 12),
+            highlight_index=1,
+            newest_source=None,
+            newest_source_kept=False,
+        )
+        step = summary.IterationSummary(
+            step=1,
+            added=placed,
+            map_file=summary.MapCopy(
+                path=Path("step01_omit.map"),
+                stdev=0.2,
+                level=0.25,
+                sigma=1.5,
+            ),
+        )
+        text = self._write([step], True)
+        self.assertIn("# step 01 placed atom: A416 GLU OE1 serial 12", text)
+        self.assertIn("coloratomrgb red=192 green=192 blue=192", text)
+        self.assertIn("atom.i_pdb_PDB_serial 12", text)
+        self.assertIn("coloratomrgb red=0 green=255 blue=0", text)
+        self.assertIn('visimport entry=2 "step01_omit.map"', text)
+        self.assertIn("isovalue=0.25000000", text)
+        self.assertIn("style=mesh", text)
+        self.assertIn('color="white"', text)
+        self.assertIn("bounding_box=false", text)
+        self.assertIn('entry_title="final"', text)
+        self.assertIn('entrywsincludeonly entry "1"', text)
+        self.assertNotIn("entrygroupcreate", text)
+        self.assertNotIn("site 0", text)
+
+    def test_two_sites_are_grouped_and_the_final_can_be_omitted(self):
+        steps = [
+            summary.IterationSummary(
+                step=1,
+                site=0,
+                added=_pdb("site0_step01_added.pdb"),
+                residues=[summary.Residue("A", 416)],
+            ),
+            summary.IterationSummary(
+                step=2,
+                site=0,
+                added=_pdb("site0_step02_refined.pdb"),
+                placed=False,
+            ),
+            summary.IterationSummary(
+                step=1,
+                site=1,
+                added=_pdb("site1_step01_added.pdb"),
+                residues=[summary.Residue("a", 189)],
+            ),
+        ]
+        text = self._write(steps, False)
+        self.assertLess(text.index("site 0 step 01"), text.index("site 0 step 02"))
+        self.assertLess(text.index("site 0 step 02"), text.index("site 1 step 01"))
+        self.assertIn("residual model, no highlight", text)
+        self.assertIn('entrygroupcreate "Site 0"', text)
+        self.assertIn('entrymovetogroup "Site 0"', text)
+        self.assertIn('entrygroupcreate "Site 1"', text)
+        self.assertIn("chain.name a AND res.num 189", text)
+        self.assertNotIn("omit_reconstructed_final.pdb", text)
+        self.assertNotIn('entry_title="final"', text)
+
+    def test_a_missing_installation_writes_the_command_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            archive = folder / "loadMaestro.prjzip"
+            archive.write_text("old project\n", encoding="utf-8")
+            step = summary.IterationSummary(step=1, added=_pdb("step01_added.pdb"))
+            with mock.patch.object(summary, "_schrodinger_run", return_value=None):
+                with mock.patch.object(
+                    summary,
+                    "_write_maestro_project_via_schrodinger",
+                    side_effect=AssertionError("schrodinger was launched"),
+                ):
+                    written = summary.write_maestro_project(
+                        archive,
+                        [_pdb("light_ref.pdb")],
+                        [step],
+                        [_pdb("omit_reconstructed_final.pdb")],
+                        [summary.Residue("A", 416)],
+                    )
+            self.assertEqual(written, folder / "loadMaestro.cmd")
+            self.assertIn("entryimport", written.read_text(encoding="utf-8"))
+            self.assertFalse(archive.exists())
+
+    def test_an_installed_launcher_keeps_the_project_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            archive = folder / "loadMaestro.prjzip"
+            command = folder / "loadMaestro.cmd"
+            command.write_text("stale\n", encoding="utf-8")
+
+            def fake_child(path, *_args, **_kwargs):
+                path.write_text("project\n", encoding="utf-8")
+
+            with mock.patch.object(
+                summary, "_schrodinger_run", return_value=Path("run")
+            ), mock.patch.object(
+                summary,
+                "_write_maestro_project_via_schrodinger",
+                side_effect=fake_child,
+            ):
+                written = summary.write_maestro_project(
+                    archive,
+                    [_pdb("light_ref.pdb")],
+                    [],
+                    [_pdb("omit_reconstructed_final.pdb")],
+                    [summary.Residue("A", 416)],
+                )
+            self.assertEqual(written, archive)
+            self.assertEqual(archive.read_text(encoding="utf-8"), "project\n")
+            self.assertFalse(command.exists())
+
+
+def _atom_line(serial: int, name: str, resname: str, chain: str, resi: int) -> str:
+    return (
+        f"ATOM  {serial:5d} {name:>4s} {resname:>3s} {chain}{resi:4d}"
+        "      1.000   2.000   3.000  1.00 20.00           C\n"
+    )
+
+
+def _write_model(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        _atom_line(1, "CA", "GLU", "A", 189)
+        + _atom_line(2, "MN", "OEX", "A", 416)
+        + _atom_line(3, "CA", "GLU", "a", 170)
+        + _atom_line(4, "CA", "GLU", "a", 189)
+        + "END\n",
+        encoding="utf-8",
+    )
+
+
+class OmitSummaryTests(unittest.TestCase):
+    def _run(self, folder: Path, *, additional: bool) -> None:
+        _write_model(folder / "inputs" / "reference.pdb")
+        _write_model(folder / "inputs" / "omit.pdb")
+        _write_model(folder / "omit_refined.pdb")
+        (folder / "6w1v_DELFWT_omit_extended_OEC_A416_10A.map").write_text(
+            "map\n", encoding="utf-8"
+        )
+        sites = [
+            {
+                "index": 0,
+                "chain": "A",
+                "resi": 416,
+                "label": "OEC",
+                "extra_residues": [{"chain": "A", "resi": 189}],
+            }
+        ]
+        if additional:
+            (folder / "6w1v_DELFWT_omit_extended_OEY_a170_10A.map").write_text(
+                "map\n", encoding="utf-8"
+            )
+            sites.append(
+                {
+                    "index": 1,
+                    "chain": "a",
+                    "resi": 170,
+                    "label": "OEY",
+                    "extra_residues": [{"chain": "a", "resi": 189}],
+                }
+            )
+        inputs = folder / "inputs"
+        inputs.mkdir(parents=True, exist_ok=True)
+        (inputs / "sites.json").write_text(
+            json.dumps({"sites": sites}), encoding="utf-8"
+        )
+
+    def _prepare(self, folder: Path):
+        def fake_copy(source, dest):
+            dest.write_bytes(b"\0" * 1024)
+            return summary.MapCopy(path=dest, stdev=0.2, level=0.35, sigma=1.5)
+
+        with mock.patch.object(summary, "_schrodinger_run", return_value=None), mock.patch.object(
+            summary, "copy_map", side_effect=fake_copy
+        ):
+            return summary.prepare(folder)
+
+    def test_one_site_loads_the_three_models_and_the_clip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            self._run(folder, additional=False)
+            self._prepare(folder)
+            script = (folder / "summary" / "loadMaestro.cmd").read_text(encoding="utf-8")
+            self.assertIn('entry_title="reference"', script)
+            self.assertIn('entry_title="omit"', script)
+            self.assertIn('entry_title="final"', script)
+            self.assertIn('visimport entry=3 "fofc.map"', script)
+            self.assertIn("chain.name A AND res.num 416", script)
+            self.assertIn("chain.name A AND res.num 189", script)
+            self.assertNotIn("entrygroupcreate", script)
+            self.assertNotIn("chain.name a", script)
+            self.assertTrue((folder / "summary" / "reference.pdb").is_file())
+            self.assertTrue((folder / "summary" / "omit.pdb").is_file())
+            self.assertTrue((folder / "summary" / "final.pdb").is_file())
+            vmd = (folder / "summary" / "loadVMD.cmd").read_text(encoding="utf-8")
+            self.assertIn("load_reference {reference.pdb}", vmd)
+            self.assertIn("# initial omit model", vmd)
+            self.assertIn("# final refined model", vmd)
+
+    def test_an_additional_site_is_a_second_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            self._run(folder, additional=True)
+            self._prepare(folder)
+            script = (folder / "summary" / "loadMaestro.cmd").read_text(encoding="utf-8")
+            self.assertLess(script.index('entrygroupcreate "Site 0"'), script.index('entrygroupcreate "Site 1"'))
+            self.assertIn('visimport entry=3 "site0_fofc.map"', script)
+            self.assertIn('visimport entry=6 "site1_fofc.map"', script)
+            self.assertIn("chain.name a AND res.num 170", script)
+            self.assertIn("chain.name a AND res.num 189", script)
+            self.assertIn("# site 0 reference", script)
+            self.assertIn("# site 1 final refined model", script)
+            self.assertTrue((folder / "summary" / "site0_reference.pdb").is_file())
+            self.assertTrue((folder / "summary" / "site1_final.pdb").is_file())
+
+    def test_resid1_is_rejected_when_the_omit_run_has_one_site(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            self._run(folder, additional=False)
+            with self.assertRaises(SystemExit):
+                summary.prepare(
+                    folder,
+                    None,
+                    summary.parse_residues("a170", option="--resid1"),
+                )
 
 
 class MaestroPayloadTests(unittest.TestCase):

@@ -62,6 +62,7 @@ Installation notes for CCP4, Coot, and PyMOL are also on that page. Uploaded fil
 ```
 xfel-webapp/
 ├── xfel-app.py          Flask application
+├── prepare_summary.py   Residue-clipped VMD, ChimeraX, and Maestro summary
 ├── pyproject.toml       Project metadata, dependencies, and license
 ├── uv.lock              Locked dependency versions
 ├── .python-version      Python version used by uv (3.9)
@@ -77,6 +78,17 @@ xfel-webapp/
 ```
 
 
+
+### `prepare_summary.py`
+
+Writes `summary/` for a finished reconstruction or omit-map run. The folder links the models and the site clips, and holds the VMD, ChimeraX, and Maestro files for the site and its neighbouring residues. **Prepare summary** on those workflow pages runs this script. From the command line:
+
+```bash
+python prepare_summary.py runs/reconstruct/<run>
+python prepare_summary.py runs/refinement/<run>
+```
+
+`--resid` and `--resid1` replace the residue lists. Chain case is kept, so `a189` is not `A189`. When those options are omitted, residues come from `inputs/sites.json`, then from the PyMOL scripts. When Schrödinger is installed, Maestro opens `summary/loadMaestro.prjzip`. When it is not installed, the summary writes `summary/loadMaestro.cmd`.
 
 ### `xfel_web/`
 

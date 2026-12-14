@@ -111,3 +111,13 @@ A warning above 1 Å means the nearest missing reference atom does not sit on th
 The model in an iteration figure is the REFMAC coordinate set for that iteration, before the new atom is inserted. With zero cycles the heavy atoms are unmoved and REFMAC may still add riding hydrogens. The coordinates that enter the next iteration are `{omit model name}_refined_added_{atom name}_stepNN.pdb`: those refined coordinates, with the new atom at the peak. The file `{omit model name}_reconstructed_final.pdb` is the REFMAC coordinate set of the last iteration, the one that inserts no atom.
 
 The same table is written when the run finishes, including a run that stops before every requested atom has been added. The files are `{omit model name}_reconstruction.csv` and `{omit model name}_reconstruction.xlsx` in the output directory. Each row is one iteration. The columns are the step, the time that step took, the final REFMAC R-factor and R-free, the atom added at the peak, its coordinates, its distance to the reference atom, the voxel density, and the note. A step that adds no atom leaves those cells blank. The last row of a completed count is the residual map. The CSV writes the precision shown under the viewer. The Excel file stores the numbers as numbers and displays that precision.
+
+## Viewer summary
+
+`prepare_summary.py` writes `summary/` beside the iteration directories. It links the reference model, each iteration's refined model and map clip, and `{omit model name}_reconstructed_final.pdb`. The VMD, ChimeraX, and Maestro files in that folder show the site and its neighbouring residues. A run that reconstructed two sites puts each site in its own Maestro group. **Prepare summary** on the reconstruction page runs the same script after the job succeeds. Residue fields left blank are read from `inputs/sites.json`, then from the PyMOL scripts.
+
+```bash
+python prepare_summary.py runs/reconstruct/<run> --resid A416,A189
+```
+
+When Schrödinger is installed, Maestro opens `summary/loadMaestro.prjzip`. When it is not installed, the summary writes `summary/loadMaestro.cmd`.

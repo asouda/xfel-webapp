@@ -217,3 +217,13 @@ The extended map can be opened with the REFMAC coordinates:
 ```text
 coot {extended_map} {omit}_refined.pdb
 ```
+
+## Viewer summary
+
+`prepare_summary.py` writes `summary/` in the output directory. The folder holds the reference model, the initial omit model, and `{omit}_refined.pdb`, each shown at the site and its neighbouring residues. The Fo−Fc clip is loaded with the final refined model. An additional site is a second Maestro group, with that site's residues and its own clip on its final model. **Prepare summary** on the omit-map page runs the same script after the job succeeds. Residue fields left blank use the site and the neighbours entered on the form.
+
+```bash
+python prepare_summary.py runs/refinement/<run>
+```
+
+When Schrödinger is installed, Maestro opens `summary/loadMaestro.prjzip`. When it is not installed, the summary writes `summary/loadMaestro.cmd`.

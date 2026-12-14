@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import shutil
 from pathlib import Path
 
@@ -701,7 +702,41 @@ def run_fofo(cfg: dict, emit) -> dict:
     )
 
 
+def save_omit_inputs(output_dir: Path, cfg: dict) -> None:
+    """Save both sites and the two coordinate files the summary will load.
+
+    ``inputs/sites.json`` records each site and its neighbouring residues.
+    ``inputs/reference`` is the observed-dataset model and ``inputs/omit`` is
+    the initial omit model. The refined model and the Fo-Fc clips stay in the
+    output directory under the names the calculation writes.
+    """
+    from xfel_web.reconstruction import sites_from_config, write_sites_file
+
+    output_dir = Path(output_dir)
+    write_sites_file(output_dir, sites_from_config(cfg))
+    folder = output_dir / "inputs"
+    files = cfg.get("files") or {}
+    _symlink_input(Path(files["light_pdb"]), folder, "reference")
+    _symlink_input(Path(files["dark_pdb"]), folder, "omit")
+
+
+def _symlink_input(source: Path, folder: Path, stem: str) -> None:
+    source = source.expanduser().resolve()
+    suffix = source.suffix.lower()
+    if suffix not in {".pdb", ".ent", ".cif", ".mmcif"}:
+        suffix = ".pdb"
+    dest = folder / f"{stem}{suffix}"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob(stem + ".*"):
+        if old != dest and (old.is_symlink() or old.is_file()):
+            old.unlink()
+    if dest.is_symlink() or dest.exists():
+        dest.unlink()
+    dest.symlink_to(Path(os.path.relpath(source, folder)))
+
+
 def run_refinement(cfg: dict, emit) -> dict:
+    save_omit_inputs(cfg["output_dir"], cfg)
     session = Ccp4Session(cfg["output_dir"], cfg["ccp4_root"], emit)
     files = cfg["files"]
     session.announce("1. Check software and input files")

@@ -806,6 +806,22 @@
     </div>
     {% endif %}
   </section>
+  {% if spec.slug == 'refinement' %}
+  <div class="glass summary-actions" id="summary-actions" hidden>
+    <button type="button" class="pill solid" id="summary-btn">Prepare summary</button>
+    <label class="summary-resid" for="summary-resid">Site residues, or the only site
+      <input id="summary-resid" placeholder="A416,A189" autocomplete="off" spellcheck="false">
+      <span class="hint">Optional. Chain and residue number, comma-separated. Chain case is kept, so a189 is not A189. Leave this blank to use the site and its neighbouring residues.</span>
+    </label>
+    <label class="summary-resid" for="summary-resid1">Additional site residues
+      <input id="summary-resid1" placeholder="a170,a189" autocomplete="off" spellcheck="false">
+      <span class="hint">Optional, and used only when an additional site was set. Leave this blank to use that site and its neighbouring residues. A list here replaces that display.</span>
+    </label>
+    <p class="hint">Writes <code>summary/</code> in the output directory. It links the reference model, the initial omit model, the final refined model, and each Fo−Fc clip. The Maestro project keeps its own copy of the shown residues and of the maps. The additional site is a second entry group.</p>
+    <p class="error" id="summary-error" hidden></p>
+    <p class="hint" id="summary-result" hidden></p>
+  </div>
+  {% endif %}
 </section>
 {% endblock %}
 {% block scripts %}
@@ -814,5 +830,5 @@
 </script>
 <script src="{{ url_for('static', filename='vendor/ngl-2.5.0.js') }}?v=2"></script>
 <script src="{{ url_for('static', filename='js/sigma-color.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/workflow.js') }}?v=50"></script>
+<script src="{{ url_for('static', filename='js/workflow.js') }}?v=51"></script>
 {% endblock %}

@@ -564,17 +564,21 @@ label.viewer-sigma-exact { flex-direction: row; align-items: center; gap: 4px; c
 figcaption { margin-top: 12px; color: var(--muted); }
 .reconstruction-steps h2 { margin: 0 0 8px; font-size: 22px; }
 .reconstruction-steps .hint { margin: 0 0 8px; }
-.reconstruction-steps .summary-actions {
+.summary-actions {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
   margin-top: 16px;
 }
-.reconstruction-steps .summary-actions .hint { margin: 0; }
-.reconstruction-steps .summary-actions .error { margin: 0; }
-.reconstruction-steps .summary-resid { width: 100%; }
-.reconstruction-steps .summary-resid .hint { margin: 0; }
+.glass.summary-actions {
+  padding: 32px 34px;
+  margin-bottom: 18px;
+}
+.summary-actions .hint { margin: 0; }
+.summary-actions .error { margin: 0; }
+.summary-resid { width: 100%; }
+.summary-resid .hint { margin: 0; }
 .reconstruction-steps tbody tr,
 .reconstruction-steps tbody tr:hover { cursor: default; background: transparent; }
 .reconstruction-steps .num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -593,7 +597,7 @@ tbody tr:hover { background: var(--hover); }
 
 @media (max-width: 900px) {
   .cards, .file-grid, .fields, .status { grid-template-columns: 1fr; }
-  .hero-card, .install, .intro, .form, .run-panel, .scan-panel, .reconstruction-steps { padding: 24px 18px; }
+  .hero-card, .install, .intro, .form, .run-panel, .scan-panel, .reconstruction-steps, .glass.summary-actions { padding: 24px 18px; }
   .nav { padding: 16px 18px; }
   main, .site-footer { padding-left: 18px; padding-right: 18px; }
   .actions { flex-direction: column; align-items: stretch; }

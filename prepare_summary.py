@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a residue-clipped summary of one reconstruction run.
+"""Build a residue-clipped summary of a reconstruction or omit-map run.
 
 The summary directory receives the light reference PDB, each iteration's
 refined model with the newly placed atom, the extended omit-map fragment, and
@@ -11,8 +11,10 @@ residues selected in the PyMOL scripts. A two-site run draws each site with
 its own list: ``--resid`` for site 0 and ``--resid1`` for site 1. When
 ``--resid1`` is omitted, site 1 is the additional site plus the neighbouring
 residues saved from the reconstruction form in ``inputs/sites.json``.
-The Maestro project stores its own copy of those residues and of each map, so
-the archive can be moved on its own.
+When Schrödinger is installed, the Maestro project stores its own copy of
+those residues and of each map, so the archive can be moved on its own. When
+it is not installed, the summary writes ``loadMaestro.cmd`` instead, and that
+script opens the linked files in this directory.
 
 A single-site run is read from ``r-iteration-##``. Those files are stored
 with ``step##`` at the start of the name, so the viewers list them as step01,
@@ -28,18 +30,28 @@ no entry groups. Their scripts still load every site, site 0 and then site 1,
 and the file names keep each site's steps together. Site 0 uses the map the
 PyMOL script loads. Site 1 uses the other clip, the additional-site map.
 
+An omit-map run, which has ``*_refined.pdb`` and no ``r-iteration-##``
+directories, writes the same summary from three models: the reference, the
+initial omit model, and the final refined model. Each is clipped to the site
+and its neighbouring residues. The Fo-Fc clip is attached to the final model.
+An additional site repeats those three entries in a second Maestro group and
+uses that site's clip.
+
 The viewer scripts load the reference, then each added model and its map.
 The atom placed in an iteration is bright green. A step that adds no atom is
 not highlighted. For one site, the reconstructed final model is loaded last.
 For two sites, that final model is loaded after both sites only when the run
-wrote an ``r-final`` refinement. A Maestro project archive has one entry per
-step, with that step's PDB and map.
+wrote an ``r-final`` refinement. A Maestro project has one entry per step,
+with that step's PDB and map. The command script builds those same entries
+when the project cannot be written.
 
 Example::
 
-    python prepare_reconstruction_summary.py \\
+    python prepare_summary.py \\
         runs/reconstruct/9z35_confA_omitOEXsidechains6HOH_refmac20 \\
         --resid A602,A170,A189,A332,A333,A342,A344,C354,A705,A712,A738,A776,A814,A856
+
+    python prepare_summary.py runs/refinement/6w1v_omitO6_single_confB
 """
 
 from __future__ import annotations
@@ -134,6 +146,10 @@ class IterationSummary:
     placed: bool = True
     # Residues drawn for this step. Empty means the caller's shared list.
     residues: list[Residue] = field(default_factory=list)
+    # An omit-map summary names each entry. Reconstruction leaves this empty.
+    title: str | None = None
+    # Silver ball-and-stick, used for the reference model.
+    silver: bool = False
 
 
 @dataclass(frozen=True)
@@ -291,7 +307,7 @@ def _atom_record(line: str) -> AtomRecord | None:
 def _remark_block(residues: list[Residue], source_name: str) -> list[str]:
     lines = [
         "REMARK   4",
-        "REMARK   4 FILTERED BY prepare_reconstruction_summary.py",
+        "REMARK   4 FILTERED BY prepare_summary.py",
         f"REMARK   4 SOURCE: {source_name}"[:80],
     ]
     kept = ",".join(str(residue) for residue in residues)
@@ -904,6 +920,45 @@ def collect_finals(run_dir: Path) -> list[Path]:
     )
 
 
+def _omit_scene(steps: list[IterationSummary]) -> bool:
+    """True when the entries come from an omit-map run rather than reconstruction."""
+    return any(step.title for step in steps)
+
+
+def _entry_comment(step: IterationSummary) -> str | None:
+    """Comment for an omit-map entry. Reconstruction steps keep their own wording."""
+    if not step.title:
+        return None
+    place = f"site {step.site} " if step.site is not None else ""
+    names = {
+        "reference": "reference",
+        "omit": "initial omit model",
+        "final": "final refined model",
+    }
+    return f"# {place}{names.get(step.title, step.title)}"
+
+
+def _entry_title(step: IterationSummary) -> str:
+    if step.title:
+        return step.title
+    return f"step{step.step:02d}"
+
+
+def _step_map_caption(step: IterationSummary) -> str:
+    item = step.map_file
+    if item is None:
+        return ""
+    if step.title:
+        where = "Fo-Fc map" if step.site is None else f"site {step.site} Fo-Fc map"
+        maximum = item.sigma + 1.0
+        return (
+            f"# {where}: {item.sigma:.4g} sigma "
+            f"(1 below the maximum {maximum:.4g}), "
+            f"sd={item.stdev:.6g}, level={item.level:.6g}"
+        )
+    return _map_caption(step.step, item, step.site)
+
+
 def _step_phrase(step: int, site: int | None = None) -> str:
     """Label used in viewer comments. A single site stays ``step 01``."""
     if site is None:
@@ -983,9 +1038,10 @@ def write_vmd(
     residues: list[Residue],
     include_final: bool = True,
 ) -> None:
+    omit = _omit_scene(steps)
     lines = [
         "# loadVMD.cmd",
-        "# Generated by prepare_reconstruction_summary.py",
+        "# Generated by prepare_summary.py",
         "#",
         "# From this directory:",
         "#   vmd -e loadVMD.cmd",
@@ -993,20 +1049,35 @@ def write_vmd(
         "# PDB and map paths are relative to this directory. vmd -e does not",
         "# record the script location, so start VMD from this directory. Sourcing",
         "# the script by its full path does change to that directory.",
-        "# Those names are symbolic links to the reconstruction files.",
+        "# Those names are symbolic links to the model and map files.",
         "# Only the residues named below are drawn.",
         "#",
-        "# The light reference is ball-and-stick in silver, material Ghost.",
-        "# Each refined_added model is ball-and-stick colored by atom name.",
-        "# The atom placed in that iteration, the one with the highest PDB",
-        "# serial, is bright green.",
-        "# The reconstructed final model is loaded last, colored by atom name,",
-        "# with no bright-green atom.",
-        "# Each map is a white wireframe at one sigma below the highest",
-        "# density in that map.",
-        "# No boundary box.",
-        "# Only the light reference is drawn. The other molecules are loaded",
-        "# with Drawn off.",
+        *(
+            [
+                "# The reference model is ball-and-stick in silver, material Ghost.",
+                "# The initial omit model and the final refined model are",
+                "# ball-and-stick colored by atom name, with no bright-green atom.",
+                "# The Fo-Fc clip is loaded with the final model. It is a white",
+                "# wireframe at one sigma below the highest density in that map.",
+                "# No boundary box.",
+                "# Only the reference is drawn. The other molecules are loaded",
+                "# with Drawn off.",
+            ]
+            if omit
+            else [
+                "# The light reference is ball-and-stick in silver, material Ghost.",
+                "# Each refined_added model is ball-and-stick colored by atom name.",
+                "# The atom placed in that iteration, the one with the highest PDB",
+                "# serial, is bright green.",
+                "# The reconstructed final model is loaded last, colored by atom name,",
+                "# with no bright-green atom.",
+                "# Each map is a white wireframe at one sigma below the highest",
+                "# density in that map.",
+                "# No boundary box.",
+                "# Only the light reference is drawn. The other molecules are loaded",
+                "# with Drawn off.",
+            ]
+        ),
         "# Edit BALL_SCALE and BOND_RADIUS to change the ball-and-stick size.",
         "",
         "set BALL_SCALE 0.45",
@@ -1134,16 +1205,25 @@ def write_vmd(
         )
 
     if any(step.site is not None for step in steps):
-        lines.extend([
-            "# More than one site was reconstructed. VMD has one molecule",
-            "# list, so each file name starts with the site (site0_step01).",
-            "# Site 0 is loaded, then site 1. A step that adds no atom is",
-            "# that site's residual model. Each site is drawn with its own",
-            "# residues. Chain a is not chain A. The reconstructed final",
-            "# model is loaded after both sites only when the run wrote",
-            "# r-final, and then it shows both sites' residues.",
-            "",
-        ])
+        if omit:
+            lines.extend([
+                "# More than one site was requested. VMD has one molecule",
+                "# list, so each file name starts with the site",
+                "# (site0_reference). Site 0 is loaded, then site 1. Each",
+                "# site is drawn with its own residues. Chain a is not chain A.",
+                "",
+            ])
+        else:
+            lines.extend([
+                "# More than one site was reconstructed. VMD has one molecule",
+                "# list, so each file name starts with the site (site0_step01).",
+                "# Site 0 is loaded, then site 1. A step that adds no atom is",
+                "# that site's residual model. Each site is drawn with its own",
+                "# residues. Chain a is not chain A. The reconstructed final",
+                "# model is loaded after both sites only when the run wrote",
+                "# r-final, and then it shows both sites' residues.",
+                "",
+            ])
     base = _tcl_quote(_vmd_selection(residues))
     for reference in references:
         lines.append(
@@ -1152,7 +1232,21 @@ def write_vmd(
     for step in steps:
         phrase = _step_phrase(step.step, step.site)
         shown = step.residues or residues
-        if step.added is not None:
+        named = _entry_comment(step)
+        if step.added is not None and named is not None and step.silver:
+            selection = _tcl_quote(_vmd_selection(shown))
+            lines.append(named)
+            lines.append(
+                f"load_reference {_tcl_quote(_data_name(step.added.path))} {selection}"
+            )
+        elif step.added is not None and named is not None:
+            load_structure(
+                step.added,
+                named[2:],
+                highlight=False,
+                shown_residues=shown,
+            )
+        elif step.added is not None:
             if step.placed:
                 load_structure(
                     step.added,
@@ -1168,7 +1262,7 @@ def write_vmd(
                     shown_residues=shown,
                 )
         if step.map_file is not None:
-            lines.append(_map_caption(step.step, step.map_file, step.site))
+            lines.append(_step_map_caption(step))
             lines.append(
                 f"load_map {_tcl_quote(_data_name(step.map_file.path))} "
                 f"{step.map_file.level:.8f}"
@@ -1230,9 +1324,10 @@ def write_chimerax(
     ChimeraX only auto-detects command scripts that end in ``.cxc``. This
     file keeps the requested name, so it is opened with an explicit format.
     """
+    omit = _omit_scene(steps)
     lines = [
         "# loadChimeraX.cmd",
-        "# Generated by prepare_reconstruction_summary.py",
+        "# Generated by prepare_summary.py",
         "#",
         "# ChimeraX command script. From this directory:",
         "#   chimerax --cmd 'open loadChimeraX.cmd format \"cmd\"'",
@@ -1242,36 +1337,59 @@ def write_chimerax(
         "#",
         "# PDB and map paths are relative to this script. ChimeraX runs the",
         "# script from the directory that contains it. Those names are",
-        "# symbolic links to the reconstruction files. Only the residues",
+        "# symbolic links to the model and map files. Only the residues",
         "# named below are shown.",
         "#",
-        "# The light reference is ball-and-stick in silver.",
-        "# Each refined_added model is ball-and-stick colored by element",
-        "# (ChimeraX has no PDB atom-name scheme; element is the matching one).",
-        "# The atom placed in that iteration, the one with the highest PDB",
-        "# serial, is lime (#00ff00).",
-        "# The reconstructed final model is loaded last, colored by element,",
-        "# with no lime atom.",
-        "# Each map is a white mesh at one sigma below the highest",
-        "# density in that map.",
-        "# No outline box.",
-        "# The background is black so the white mesh stays visible.",
+        *(
+            [
+                "# The reference model is ball-and-stick in silver.",
+                "# The initial omit model and the final refined model are",
+                "# ball-and-stick colored by element, with no lime atom.",
+                "# The Fo-Fc clip is opened with the final model. It is a",
+                "# white mesh at one sigma below the highest density.",
+                "# No outline box.",
+                "# The background is black so the white mesh stays visible.",
+            ]
+            if omit
+            else [
+                "# The light reference is ball-and-stick in silver.",
+                "# Each refined_added model is ball-and-stick colored by element",
+                "# (ChimeraX has no PDB atom-name scheme; element is the matching one).",
+                "# The atom placed in that iteration, the one with the highest PDB",
+                "# serial, is lime (#00ff00).",
+                "# The reconstructed final model is loaded last, colored by element,",
+                "# with no lime atom.",
+                "# Each map is a white mesh at one sigma below the highest",
+                "# density in that map.",
+                "# No outline box.",
+                "# The background is black so the white mesh stays visible.",
+            ]
+        ),
         "",
         "set bgColor black",
         "lighting soft",
         "",
     ]
     if any(step.site is not None for step in steps):
-        lines.extend([
-            "# More than one site was reconstructed. ChimeraX has one model",
-            "# list, so each file name starts with the site (site0_step01).",
-            "# Site 0 is opened, then site 1. A step that adds no atom is",
-            "# that site's residual model. Each site is drawn with its own",
-            "# residues. Chain a is not chain A. The reconstructed final",
-            "# model is opened after both sites only when the run wrote",
-            "# r-final, and then it shows both sites' residues.",
-            "",
-        ])
+        if omit:
+            lines.extend([
+                "# More than one site was requested. ChimeraX has one model",
+                "# list, so each file name starts with the site",
+                "# (site0_reference). Site 0 is opened, then site 1. Each",
+                "# site is drawn with its own residues. Chain a is not chain A.",
+                "",
+            ])
+        else:
+            lines.extend([
+                "# More than one site was reconstructed. ChimeraX has one model",
+                "# list, so each file name starts with the site (site0_step01).",
+                "# Site 0 is opened, then site 1. A step that adds no atom is",
+                "# that site's residual model. Each site is drawn with its own",
+                "# residues. Chain a is not chain A. The reconstructed final",
+                "# model is opened after both sites only when the run wrote",
+                "# r-final, and then it shows both sites' residues.",
+                "",
+            ])
     model_id = 1
     for reference in references:
         lines.append(f"open {_cx_quote(_data_name(reference.path))}")
@@ -1287,9 +1405,12 @@ def write_chimerax(
     for step in steps:
         phrase = _step_phrase(step.step, step.site)
         shown = step.residues or residues
+        named = _entry_comment(step)
         if step.added is not None:
-            placed = step.added.highlight if step.placed else None
-            if step.placed:
+            placed = None if step.silver or not step.placed else step.added.highlight
+            if named is not None:
+                lines.append(named)
+            elif step.placed:
                 note = placed.describe() if placed else "no atoms"
                 lines.append(f"# {phrase} placed atom: {note}")
             else:
@@ -1298,7 +1419,7 @@ def write_chimerax(
             lines.extend(
                 _cx_model_lines(
                     model_id,
-                    color="byelement",
+                    color="silver" if step.silver else "byelement",
                     shown=_cx_residue_spec(
                         model_id, _displayed_residues(shown, placed)
                     ),
@@ -1308,7 +1429,7 @@ def write_chimerax(
             lines.append("")
             model_id += 1
         if step.map_file is not None:
-            lines.append(_map_caption(step.step, step.map_file, step.site))
+            lines.append(_step_map_caption(step))
             lines.append(f"open {_cx_quote(_data_name(step.map_file.path))}")
             origin = chimerax_map_origin(step.map_file.path)
             # meshLighting false keeps the wireframe white. Lit mesh lines
@@ -1358,6 +1479,280 @@ _NAME_RGB = {
 }
 _SILVER = (192, 192, 192)
 _BRIGHT_GREEN = (0, 255, 0)
+# Element symbols for the VMD Name colors above. Maestro ASL uses these symbols.
+_NAME_ELEMENT = (
+    (1, "H"),
+    (6, "C"),
+    (7, "N"),
+    (8, "O"),
+    (15, "P"),
+    (16, "S"),
+    (20, "Ca"),
+    (25, "Mn"),
+)
+
+
+def _mae_quote(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _maestro_residue_expr(residues: list[Residue]) -> str:
+    if not residues:
+        return "NOT all"
+    return " OR ".join(
+        f"(chain.name {residue.chain} AND res.num {residue.resseq})"
+        for residue in residues
+    )
+
+
+def _maestro_shown_asl(entry_id: int, residues: list[Residue]) -> str:
+    return f"((entry.id {entry_id}) AND ({_maestro_residue_expr(residues)}))"
+
+
+def _maestro_highlight_asl(entry_id: int, pdb: FilteredPdb) -> str:
+    atom = pdb.highlight
+    if atom is None:
+        return f"(entry.id {entry_id})"
+    if atom.serial is not None:
+        target = f"atom.i_pdb_PDB_serial {atom.serial}"
+    elif pdb.highlight_index is not None:
+        target = f"atom.num {pdb.highlight_index + 1}"
+    else:
+        target = (
+            f"chain.name {atom.chain} AND res.num {atom.resseq} "
+            f"AND atom.pt {_mae_quote(atom.name.strip())}"
+        )
+    return f"((entry.id {entry_id}) AND ({target}))"
+
+
+def _maestro_color_line(red: int, green: int, blue: int, asl: str) -> str:
+    return f"coloratomrgb red={red} green={green} blue={blue} {asl}"
+
+
+def _maestro_style_lines(
+    entry_id: int,
+    pdb: FilteredPdb,
+    residues: list[Residue],
+    *,
+    silver: bool,
+    highlight: bool,
+) -> list[str]:
+    """Ball-and-stick for one entry while that entry is in the Workspace."""
+    shown = _displayed_residues(residues, pdb.highlight if highlight else None)
+    visible = _maestro_shown_asl(entry_id, shown)
+    lines = [
+        f"undisplayatom ((entry.id {entry_id}) AND NOT ({_maestro_residue_expr(shown)}))",
+        f"displayatom {visible}",
+        f"ribbon style=none (entry.id {entry_id})",
+        f"repatom rep=ballnstick {visible}",
+        "repbond rep=ballnstick",
+    ]
+    if silver:
+        red, green, blue = _SILVER
+        lines.append(_maestro_color_line(red, green, blue, visible))
+        return lines
+    red, green, blue = (200, 200, 200)
+    lines.append(_maestro_color_line(red, green, blue, visible))
+    for number, symbol in _NAME_ELEMENT:
+        red, green, blue = _NAME_RGB[number]
+        lines.append(
+            _maestro_color_line(
+                red, green, blue, f"({visible} AND (atom.ele {symbol}))"
+            )
+        )
+    if highlight and pdb.highlight is not None:
+        red, green, blue = _BRIGHT_GREEN
+        lines.append(
+            _maestro_color_line(red, green, blue, _maestro_highlight_asl(entry_id, pdb))
+        )
+    return lines
+
+
+def _maestro_import_line(filename: str, title: str) -> str:
+    # The entry has to be in the Workspace for the style commands to stick.
+    # wsreplace drops the previous entry from the Workspace after its styles
+    # have been stored on that project row.
+    return (
+        "entryimport wsreplace=true wsinclude=true "
+        f"entry_title={_mae_quote(title)} {_mae_quote(filename)}"
+    )
+
+
+def _maestro_map_lines(entry_id: int, item: MapCopy) -> list[str]:
+    """White mesh for one map, with the volume and its outline box hidden.
+
+    ``visimport`` names the surface from the file stem. The volume uses that
+    same name, which is what ``volumedisplay`` hides.
+    """
+    filename = _data_name(item.path)
+    surface = Path(filename).stem
+    quoted = _mae_quote(surface)
+    return [
+        f"visimport entry={entry_id} {_mae_quote(filename)}",
+        f"surfacesetisovalue {quoted} entry={entry_id} isovalue={item.level:.8f}",
+        f"surfacestyle {quoted} entry={entry_id} style=mesh",
+        f"surfacescheme {quoted} entry={entry_id} scheme={_mae_quote('Color')} "
+        f"color={_mae_quote('white')}",
+        f"surfacedisplay entry={entry_id} display=true {quoted}",
+        f"volumedisplay entry={entry_id} display=false bounding_box=false {quoted}",
+    ]
+
+
+def _maestro_group_lines(entry_id: int, site: int, created: set[int]) -> list[str]:
+    name = _mae_quote(f"Site {site}")
+    if site not in created:
+        created.add(site)
+        return [f"entrygroupcreate {name} entry {_mae_quote(str(entry_id))}"]
+    return [f"entrymovetogroup {name} entry {_mae_quote(str(entry_id))}"]
+
+
+def write_maestro_commands(
+    path: Path,
+    references: list[FilteredPdb],
+    steps: list[IterationSummary],
+    finals: list[FilteredPdb],
+    residues: list[Residue],
+    include_final: bool = True,
+) -> None:
+    """Write a Maestro command script that builds the same entries as the project.
+
+    The script is what a machine without Schrödinger can hand to Maestro later.
+    It opens the summary links, so those files have to stay beside the script.
+    Entry numbers start at 1, which is true in a new project.
+    """
+    omit = _omit_scene(steps)
+    lines = [
+        "# loadMaestro.cmd",
+        "# Generated by prepare_summary.py",
+        "#",
+        "# Maestro command script. Start a new project, then run this file",
+        "# from the command script editor, or drag it onto the Workspace.",
+        "# PDB and map paths are relative to this script. Those names are",
+        "# symbolic links to the reconstruction files.",
+        "#",
+        "# Entry numbers below start at 1. That is the numbering of a new,",
+        "# empty project, which is the project this script expects.",
+        "#",
+        *(
+            [
+                "# The reference model is ball-and-stick in silver, and it is",
+                "# the only entry in the Workspace when the script finishes.",
+                "# The initial omit model and the final refined model are",
+                "# ball-and-stick in VMD Name colors, with no green atom.",
+                "# The Fo-Fc clip is imported into the final entry. It is a",
+                "# white mesh at one sigma below the highest density. The",
+                "# volume and its outline box are hidden.",
+                "# Only the residues named below are shown. Chain a is not chain A.",
+            ]
+            if omit
+            else [
+                "# The light reference is ball-and-stick in silver, and it is the",
+                "# only entry in the Workspace when the script finishes.",
+                "# Each added model is ball-and-stick in VMD Name colors. The atom",
+                "# placed in that iteration, the one with the highest PDB serial,",
+                "# is bright green.",
+                "# The reconstructed final model uses the same colors, with no",
+                "# green atom.",
+                "# Each map is a white mesh at one sigma below the highest density",
+                "# in that map. The volume and its outline box are hidden.",
+                "# Only the residues named below are shown. Chain a is not chain A.",
+            ]
+        ),
+        "",
+    ]
+    if any(step.site is not None for step in steps):
+        if omit:
+            lines.extend([
+                "# More than one site was requested. Site 0 is the model site",
+                "# and site 1 is the additional site. Each site is an entry",
+                "# group holding the reference, the initial omit model, and",
+                "# the final refined model. The final entry carries that",
+                "# site's Fo-Fc clip. Each site is drawn with its own residues.",
+                "# Chain a is not chain A.",
+                "",
+            ])
+        else:
+            lines.extend([
+                "# More than one site was reconstructed. Each site is an entry",
+                "# group. Site 0 is imported, then site 1. A step that adds no",
+                "# atom is that site's residual model. Each site is drawn with",
+                "# its own residues. The reconstructed final model is imported",
+                "# after both sites only when the run wrote r-final, and then",
+                "# it shows both sites' residues. The reference and that final",
+                "# model stay outside the groups.",
+                "",
+            ])
+    entry_id = 1
+    reference_entry = None
+    grouped: set[int] = set()
+    for reference in references:
+        lines.append(f"# reference ({_data_name(reference.path)})")
+        lines.append(_maestro_import_line(_data_name(reference.path), "reference"))
+        lines.extend(
+            _maestro_style_lines(
+                entry_id, reference, residues, silver=True, highlight=False
+            )
+        )
+        lines.append("")
+        reference_entry = entry_id
+        entry_id += 1
+    final_used = False
+    for step in steps:
+        model = step.added
+        highlight = step.placed
+        if model is None and step.map_file is not None and finals:
+            model = finals[-1]
+            highlight = False
+            final_used = True
+        if model is None:
+            continue
+        phrase = _step_phrase(step.step, step.site)
+        shown = step.residues or residues
+        title = _entry_title(step)
+        named = _entry_comment(step)
+        if named is not None:
+            lines.append(named)
+        elif highlight:
+            placed = model.highlight
+            note = placed.describe() if placed else "no atoms"
+            lines.append(f"# {phrase} placed atom: {note}")
+        else:
+            lines.append(f"# {phrase} residual model, no highlight")
+        lines.append(_maestro_import_line(_data_name(model.path), title))
+        lines.extend(
+            _maestro_style_lines(
+                entry_id,
+                model,
+                shown,
+                silver=step.silver,
+                highlight=highlight and not step.silver,
+            )
+        )
+        if step.silver and reference_entry is None:
+            reference_entry = entry_id
+        if step.site is not None:
+            lines.extend(_maestro_group_lines(entry_id, step.site, grouped))
+        if step.map_file is not None:
+            lines.append(_step_map_caption(step))
+            lines.extend(_maestro_map_lines(entry_id, step.map_file))
+        lines.append("")
+        entry_id += 1
+    if not final_used and include_final:
+        for final in finals:
+            lines.append("# reconstructed final, no highlight")
+            lines.append(_maestro_import_line(_data_name(final.path), "final"))
+            lines.extend(
+                _maestro_style_lines(
+                    entry_id, final, residues, silver=False, highlight=False
+                )
+            )
+            lines.append("")
+            entry_id += 1
+    if reference_entry is not None:
+        lines.append(f"entrywsincludeonly entry {_mae_quote(str(reference_entry))}")
+    lines.append("fit")
+    lines.append("")
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def _schrodinger_run() -> Path | None:
@@ -1385,21 +1780,36 @@ def write_maestro_project(
     references: list[FilteredPdb],
     steps: list[IterationSummary],
     finals: list[FilteredPdb],
+    residues: list[Residue],
     include_final: bool = True,
-) -> None:
-    """Write a Maestro project archive with one entry per reconstruction step.
+) -> Path:
+    """Write a Maestro project archive, or a command script when Maestro is absent.
 
     A two-site run puts each site's entries in a group. The reference, and a
     final refinement when ``include_final`` is set, stay outside those groups.
+    The archive is written only when Schrödinger's ``run`` launcher is
+    installed. Otherwise this writes ``loadMaestro.cmd`` and does not import
+    Schrödinger modules. The returned path is the file that was written.
     """
+    command = path.with_name("loadMaestro.cmd")
+    if _schrodinger_run() is None:
+        write_maestro_commands(
+            command, references, steps, finals, residues, include_final
+        )
+        if path.is_file() and path.resolve() != command.resolve():
+            path.unlink()
+        return command
     try:
-        import schrodinger.infra.mmproj  # noqa: F401
+        import schrodinger.infra.mmproj    # type: ignore[import-not-found]
     except ImportError:
         _write_maestro_project_via_schrodinger(
             path, references, steps, finals, include_final
         )
-        return
-    _write_maestro_project(path, references, steps, finals, include_final)
+    else:
+        _write_maestro_project(path, references, steps, finals, include_final)
+    if command.is_file() and command.resolve() != path.resolve():
+        command.unlink()
+    return path
 
 
 def _atom_payload(record: AtomRecord | None) -> dict | None:
@@ -1452,6 +1862,8 @@ def _maestro_payload(
                 "step": item.step,
                 "site": item.site,
                 "placed": item.placed,
+                "title": item.title,
+                "silver": item.silver,
                 "added": None if item.added is None else _pdb_payload(item.added),
                 "map_file": _map_payload(item.map_file),
             }
@@ -1505,6 +1917,8 @@ def _maestro_from_payload(
             step=item["step"],
             site=item.get("site"),
             placed=item.get("placed", True),
+            title=item.get("title"),
+            silver=bool(item.get("silver", False)),
             added=None if item["added"] is None else _pdb_from_payload(item["added"]),
             map_file=_map_from_payload(item["map_file"]),
         )
@@ -1544,7 +1958,7 @@ def _write_maestro_project_via_schrodinger(
     code = (
         "import json, os, sys\n"
         f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
-        "import prepare_reconstruction_summary as tool\n"
+        "import prepare_summary as tool\n"
         "payload = json.load(open(os.environ['XFEL_MAESTRO_PAYLOAD']))\n"
         "archive, references, steps, finals, include_final = "
         "tool._maestro_from_payload(payload)\n"
@@ -1564,7 +1978,7 @@ def _style_structure(
 ) -> None:
     """Ball-and-stick. Silver for the reference, VMD Name colors otherwise."""
     from schrodinger import structure
-    from schrodinger.infra import mm
+    from schrodinger.infra import mm    # type: ignore[import-not-found]
 
     st.applyStyle(structure.ATOM_BALLNSTICK, structure.BOND_BALLNSTICK)
     for atom in st.atom:
@@ -1598,7 +2012,7 @@ def _add_map(proj, row, item: MapCopy, label: str) -> int:
     The volume is copied into the project, including when ``item.path`` is a
     symbolic link, so the archive does not depend on that link later.
     """
-    from schrodinger.infra import mmproj, mmsurf
+    from schrodinger.infra import mmproj, mmsurf    # type: ignore[import-not-found]
 
     ivol, center, _kind, _comment = mmsurf.mmvisio_read_ccp4(str(item.path))
     entry_index = mmproj.mmproj_project_entry_id_to_index(
@@ -1658,7 +2072,7 @@ def _write_maestro_project(
     include_final: bool = True,
 ) -> None:
     from schrodinger import project
-    from schrodinger.infra import mm, mmproj, mmsurf
+    from schrodinger.infra import mm, mmproj, mmsurf    # type: ignore[import-not-found]
 
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1685,10 +2099,16 @@ def _write_maestro_project(
                 final_used = True
             if model is None:
                 continue
-            title = f"step{step.step:02d}"
+            title = _entry_title(step)
             row = _import_entry(
-                opened, model, title, silver=False, highlight=highlight
+                opened,
+                model,
+                title,
+                silver=step.silver,
+                highlight=highlight and not step.silver,
             )
+            if step.silver and reference_row is None:
+                reference_row = row
             if step.site is not None:
                 _maestro_group(opened, row, step.site, grouped)
             vertices = 0
@@ -1720,6 +2140,276 @@ def _write_maestro_project(
 
 
 
+_FRAGMENT_SITE_RE = re.compile(r"_([A-Za-z0-9])(\d+)_\d+A\.map$")
+_MODEL_SUFFIXES = {".pdb", ".ent", ".cif", ".mmcif"}
+
+
+def _is_omit_directory(run_dir: Path) -> bool:
+    """An omit-map run has a refined model and no reconstruction iterations."""
+    if _iteration_folders(run_dir):
+        return False
+    if any(run_dir.glob("*_refined.pdb")):
+        return True
+    inputs = run_dir / "inputs"
+    if not inputs.is_dir():
+        return False
+    return any(inputs.glob("reference.*")) and any(inputs.glob("omit.*"))
+
+
+def _model_link(run_dir: Path, stem: str) -> Path:
+    """``inputs/reference.pdb`` or ``inputs/omit.pdb``, saved when the job starts."""
+    folder = run_dir / "inputs"
+    found = []
+    if folder.is_dir():
+        found = sorted(
+            path
+            for path in folder.glob(stem + ".*")
+            if path.is_file() and path.suffix.lower() in _MODEL_SUFFIXES
+        )
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        raise SystemExit(
+            f"The {stem} model was not found in {folder}. "
+            "An omit-map calculation saves it there when the job starts."
+        )
+    names = ", ".join(path.name for path in found)
+    raise SystemExit(f"{folder} has more than one {stem} model: {names}")
+
+
+def _require_pdb(path: Path, role: str) -> None:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if "ATOM" not in text and "HETATM" not in text:
+        raise SystemExit(
+            f"The {role} model {path.name} has no ATOM records, so its residues cannot be clipped."
+        )
+
+
+def _refined_pdb(run_dir: Path) -> Path:
+    found = sorted(path for path in run_dir.glob("*_refined.pdb") if path.is_file())
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        raise SystemExit(f"No *_refined.pdb file in {run_dir}.")
+    names = "\n".join(f"  {path.name}" for path in found)
+    raise SystemExit(f"More than one refined model in {run_dir}:\n{names}")
+
+
+def _fragment_residue(path: Path) -> Residue | None:
+    match = _FRAGMENT_SITE_RE.search(path.name)
+    if match is None:
+        return None
+    return Residue(match.group(1), int(match.group(2)))
+
+
+def _omit_fragments(run_dir: Path) -> dict[tuple[str, int], Path]:
+    """The newest Fo-Fc clip for each chain and residue named in a fragment."""
+    chosen: dict[tuple[str, int], Path] = {}
+    for path in sorted(run_dir.glob("*.map")):
+        if not path.is_file():
+            continue
+        residue = _fragment_residue(path)
+        if residue is None:
+            continue
+        key = (residue.chain, residue.resseq)
+        previous = chosen.get(key)
+        if previous is None or path.stat().st_mtime >= previous.stat().st_mtime:
+            chosen[key] = path
+    return chosen
+
+
+def _residues_from_top_pymol(run_dir: Path) -> list[Residue]:
+    """Residues selected by the omit-map PyMOL script in the run directory."""
+    scripts = sorted(
+        path
+        for path in run_dir.glob("pymol_*.pml")
+        if path.is_file() and not path.name.endswith("_render.pml")
+    )
+    residues: list[Residue] = []
+    seen: set[tuple[str, int]] = set()
+    for script in scripts:
+        text = script.read_text(encoding="utf-8", errors="replace")
+        for raw in text.splitlines():
+            found = PML_RESIDUE_RE.match(raw.strip())
+            if found is None:
+                continue
+            residue = Residue(found.group(1), int(found.group(2)))
+            key = (residue.chain, residue.resseq)
+            if key in seen:
+                continue
+            seen.add(key)
+            residues.append(residue)
+    return residues
+
+
+def _omit_filename(role: str, site: int | None, suffix: str) -> str:
+    stem = role if site is None else f"site{site}_{role}"
+    return stem + suffix
+
+
+def _omit_sites(
+    run_dir: Path,
+    residues: list[Residue] | None,
+    residues1: list[Residue] | None,
+) -> list[tuple[int | None, list[Residue], Path]]:
+    """Each site's residue list and Fo-Fc clip.
+
+    One site is unnumbered, so its entries stay outside a Maestro group.
+    An additional site makes site 0 and site 1, and site 1 is the second group.
+    """
+    fragments = _omit_fragments(run_dir)
+    if not fragments:
+        raise SystemExit(
+            f"No Fo-Fc clip (*_<chain><residue>_<radius>A.map) in {run_dir}."
+        )
+    recorded = []
+    for index in (0, 1):
+        record = _recorded_site(run_dir, index)
+        if record and record.get("chain") is not None and record.get("resi") is not None:
+            recorded.append((index, record))
+
+    def shown_for(record: dict | None, explicit: list[Residue] | None, key: tuple[str, int]) -> list[Residue]:
+        if explicit is not None:
+            return explicit
+        if record is not None:
+            chosen = residues_from_site_record(record)
+            if chosen:
+                return chosen
+        return [Residue(*key)]
+
+    if recorded:
+        if residues1 is not None and all(index != 1 for index, _record in recorded):
+            raise SystemExit(
+                "--resid1 names residues for the additional site. This omit run has one site."
+            )
+        sites: list[tuple[int | None, list[Residue], Path]] = []
+        for index, record in recorded:
+            key = (str(record["chain"]), int(record["resi"]))
+            fragment = fragments.get(key)
+            if fragment is None:
+                raise SystemExit(
+                    f"No Fo-Fc clip for site {index} residue {key[0]}{key[1]} in {run_dir}."
+                )
+            explicit = residues if index == 0 else residues1
+            shown = shown_for(record, explicit, key)
+            if not shown:
+                raise SystemExit(f"Site {index} has no residues to display.")
+            sites.append((index, shown, fragment))
+        if len(sites) == 1:
+            _index, shown, fragment = sites[0]
+            return [(None, shown, fragment)]
+        return sites
+
+    keys = list(fragments)
+    if len(keys) > 2:
+        names = "\n".join(f"  {fragments[key].name}" for key in keys)
+        raise SystemExit(f"More than two Fo-Fc clips in {run_dir}:\n{names}")
+    if residues1 is not None and len(keys) < 2:
+        raise SystemExit(
+            "--resid1 names residues for the additional site. This omit run has one Fo-Fc clip."
+        )
+    pymol = _residues_from_top_pymol(run_dir)
+    sites = []
+    for index, key in enumerate(keys):
+        explicit = residues if index == 0 else residues1
+        if explicit is not None:
+            shown = explicit
+        elif index == 0 and pymol:
+            shown = pymol
+        else:
+            shown = [Residue(*key)]
+        site_index = None if len(keys) == 1 else index
+        sites.append((site_index, shown, fragments[key]))
+    return sites
+
+
+def _prepare_omit(
+    run_dir: Path,
+    residues: list[Residue] | None,
+    residues1: list[Residue] | None,
+) -> Path:
+    """Link the reference, the initial omit model, the refined model, and each Fo-Fc clip."""
+    reference = _model_link(run_dir, "reference")
+    omit = _model_link(run_dir, "omit")
+    refined = _refined_pdb(run_dir)
+    for path, role in (
+        (reference, "reference"),
+        (omit, "initial omit"),
+        (refined, "final refined"),
+    ):
+        _require_pdb(path, role)
+    sites = _omit_sites(run_dir, residues, residues1)
+    summary = run_dir / "summary"
+    summary.mkdir(parents=True, exist_ok=True)
+    print(f"summary: {summary}")
+    clipped = Path(tempfile.mkdtemp(prefix="xfel-summary-"))
+    steps: list[IterationSummary] = []
+    try:
+        for site_index, shown, fragment in sites:
+            where = "" if site_index is None else f"site {site_index} "
+            for title, source, silver in (
+                ("reference", reference, True),
+                ("omit", omit, False),
+                ("final", refined, False),
+            ):
+                dest = summary / _omit_filename(title, site_index, source.suffix)
+                placed = _place_pdb(source, dest, clipped, shown)
+                print(f"{where}{title}: {dest.name} ({placed.natoms} atoms)")
+                map_file = None
+                if title == "final":
+                    map_dest = summary / _omit_filename("fofc", site_index, ".map")
+                    print(f"{where}map: {map_dest.name}")
+                    map_file = copy_map(fragment, map_dest)
+                steps.append(
+                    IterationSummary(
+                        step=0,
+                        added=placed,
+                        map_file=map_file,
+                        site=site_index,
+                        placed=False,
+                        residues=list(shown),
+                        title=title,
+                        silver=silver,
+                    )
+                )
+        shared = _union_residues(
+            {
+                site_index: shown
+                for site_index, shown, _fragment in sites
+            }
+        )
+        write_vmd(
+            summary / "loadVMD.cmd",
+            [],
+            steps,
+            [],
+            shared,
+            include_final=False,
+        )
+        write_chimerax(
+            summary / "loadChimeraX.cmd",
+            [],
+            steps,
+            [],
+            shared,
+            include_final=False,
+        )
+        maestro = write_maestro_project(
+            summary / "loadMaestro.prjzip",
+            [],
+            steps,
+            [],
+            shared,
+            include_final=False,
+        )
+    finally:
+        shutil.rmtree(clipped, ignore_errors=True)
+    print(f"wrote {summary / 'loadVMD.cmd'}")
+    print(f"wrote {summary / 'loadChimeraX.cmd'}")
+    print(f"wrote {maestro}")
+    return summary
+
+
 def prepare(
     run_dir: Path,
     residues: list[Residue] | None = None,
@@ -1728,6 +2418,8 @@ def prepare(
     run_dir = run_directory(run_dir)
     if not run_dir.is_dir():
         raise SystemExit(f"Run directory not found: {run_dir}")
+    if _is_omit_directory(run_dir):
+        return _prepare_omit(run_dir, residues, residues1)
     inputs = run_dir / "inputs"
     if not inputs.is_dir():
         raise SystemExit(f"No inputs directory in {run_dir}")
@@ -1780,18 +2472,19 @@ def prepare(
             shared,
             include_final=include_final,
         )
-        write_maestro_project(
+        maestro = write_maestro_project(
             summary / "loadMaestro.prjzip",
             references,
             steps,
             finals,
+            shared,
             include_final=include_final,
         )
     finally:
         shutil.rmtree(clipped, ignore_errors=True)
     print(f"wrote {summary / 'loadVMD.cmd'}")
     print(f"wrote {summary / 'loadChimeraX.cmd'}")
-    print(f"wrote {summary / 'loadMaestro.prjzip'}")
+    print(f"wrote {maestro}")
     return summary
 
 
@@ -1893,8 +2586,8 @@ def _fill_summary(
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description=(
-            "Link a reconstruction run into a summary folder and write VMD, "
-            "ChimeraX, and Maestro files for the selected residues."
+            "Link a reconstruction or omit-map run into a summary folder and "
+            "write VMD, ChimeraX, and Maestro files for the selected residues."
         )
     )
     parser.add_argument(
@@ -1902,7 +2595,8 @@ def main(argv: list[str] | None = None) -> None:
         type=Path,
         help=(
             "Reconstruction directory containing inputs/ and "
-            "r-iteration-##/ or r-site#-iteration-##/"
+            "r-iteration-##/ or r-site#-iteration-##/, or an omit-map "
+            "directory containing *_refined.pdb"
         ),
     )
     parser.add_argument(
@@ -1911,16 +2605,17 @@ def main(argv: list[str] | None = None) -> None:
             "Residues to keep for site 0, or for the only site. Chain id plus "
             "residue number, comma-separated. The chain character is kept as "
             "written, so a189 is not A189. Example: A602,A170,A189. When "
-            "omitted, residues are taken from the PyMOL scripts."
+            "omitted, residues come from inputs/sites.json, or from the "
+            "PyMOL scripts when that file has no site list."
         ),
     )
     parser.add_argument(
         "--resid1",
         help=(
-            "Residues to keep for site 1 when two sites were reconstructed. "
+            "Residues to keep for site 1 when the run has an additional site. "
             "Same form as --resid. Example: a189,a170,a332. When omitted, "
             "site 1 is the additional site and the neighbouring residues saved "
-            "from the reconstruction form. A one-site run rejects this option."
+            "in inputs/sites.json. A one-site run rejects this option."
         ),
     )
     args = parser.parse_args(argv)

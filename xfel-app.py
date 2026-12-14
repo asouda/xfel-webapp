@@ -22,7 +22,7 @@ from xfel_web.ccp4 import (
     scan_hetatm,
     viewer_pymol_text,
 )
-from prepare_reconstruction_summary import parse_residues, prepare, run_directory
+from prepare_summary import parse_residues, prepare, run_directory
 from xfel_web.forms import FormError, decompress_gzip, parse_job
 from xfel_web.interrupt import CalculationStopped, Interrupt, activate, deactivate
 from xfel_web.pipelines import RUNNERS
@@ -816,14 +816,35 @@ def _remember_sites(output_dir: Path, job: dict) -> None:
         write_sites_file(output_dir, sites)
 
 
+def _remember_omit_models(output_dir: Path, job: dict) -> None:
+    """Save the reference and omit models when this run did not.
+
+    A calculation started with this record already has ``inputs/reference``
+    and ``inputs/omit``. An earlier run still has the paths on the job while
+    the server is up.
+    """
+    output_dir = run_directory(output_dir)
+    inputs = output_dir / "inputs"
+    if any(inputs.glob("reference.*")) and any(inputs.glob("omit.*")):
+        return
+    config = job.get("config") or {}
+    files = config.get("files") or {}
+    if not files.get("light_pdb") or not files.get("dark_pdb"):
+        return
+    from xfel_web.pipelines import save_omit_inputs
+
+    save_omit_inputs(output_dir, config)
+
+
 @app.post("/api/jobs/<job_id>/summary")
 def job_summary(job_id: str):
-    """Write summary/ for a finished reconstruction, including the Maestro archive."""
+    """Write summary/ for a finished reconstruction or omit map, including Maestro."""
     job = _get_job(job_id)
-    if job.get("workflow") != "reconstruct":
-        return jsonify({"error": "This calculation is not a reconstruction."}), 400
+    workflow = job.get("workflow")
+    if workflow not in {"reconstruct", "refinement"}:
+        return jsonify({"error": "This calculation has no summary."}), 400
     if job.get("status") != "succeeded":
-        return jsonify({"error": "The reconstruction has not finished."}), 400
+        return jsonify({"error": "The calculation has not finished."}), 400
     result = job.get("result") or {}
     output_dir = Path(result.get("output_dir") or "")
     if not output_dir.is_dir():
@@ -847,6 +868,8 @@ def job_summary(job_id: str):
             return jsonify({"error": message}), 400
     elif residues1 is None:
         _remember_sites(output_dir, job)
+    if workflow == "refinement":
+        _remember_omit_models(output_dir, job)
     with _JOBS_LOCK:
         if job.get("summary_running"):
             return jsonify({"error": "A summary is already being written."}), 400
@@ -865,13 +888,17 @@ def job_summary(job_id: str):
             job["summary_running"] = False
     with _JOBS_LOCK:
         files = result.setdefault("files", [])
-        role = "Reconstruction summary"
+        role = "Omit summary" if workflow == "refinement" else "Reconstruction summary"
         if not any(item.get("role") == role for item in files):
             files.append({"role": role, "path": str(summary)})
         _save_job(job)
+    maestro = summary / "loadMaestro.prjzip"
+    if not maestro.is_file():
+        maestro = summary / "loadMaestro.cmd"
     return jsonify({
         "summary": str(summary),
-        "maestro": str(summary / "loadMaestro.prjzip"),
+        "maestro": str(maestro),
+        "role": "Omit summary" if workflow == "refinement" else "Reconstruction summary",
     })
 
 

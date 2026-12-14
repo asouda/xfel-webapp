@@ -903,9 +903,9 @@
           summaryResult.hidden = false;
         }
         const listed = Array.from(fileList.querySelectorAll("dt")).some(
-          (node) => node.textContent === "Reconstruction summary"
+          (node) => node.textContent === "Reconstruction summary" || node.textContent === "Omit summary"
         );
-        if (!listed) appendFile("Reconstruction summary", payload.summary);
+        if (!listed) appendFile(payload.role || "Summary", payload.summary);
       } catch (err) {
         if (summaryError) {
           summaryError.textContent = "Could not reach the calculation service.";
