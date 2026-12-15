@@ -2504,6 +2504,56 @@
     loadViewer(sceneForSite(id));
   }
 
+  // NGL anchors this label with position:fixed and viewport coordinates. The
+  // surrounding panel uses backdrop-filter, so the browser resolves that
+  // position against the panel instead. The label lands to the right of the
+  // atom or bond and is clipped by the viewer. Place it inside the viewer frame.
+  function placeHoverLabel(stage, pick) {
+    const tip = stage && stage.tooltip;
+    if (!tip) return;
+    const frame = stage.viewer && stage.viewer.container;
+    if (!frame || !stage.getParameters().tooltip || !pick) {
+      tip.style.display = "none";
+      return;
+    }
+    const margin = 12;
+    const gap = 14;
+    const innerWidth = frame.clientWidth;
+    const innerHeight = frame.clientHeight;
+    tip.innerText = pick.getLabel();
+    tip.style.position = "absolute";
+    tip.style.boxSizing = "border-box";
+    tip.style.overflowWrap = "anywhere";
+    tip.style.overflow = "hidden";
+    tip.style.width = "auto";
+    tip.style.maxWidth = `${Math.max(48, innerWidth - margin * 2)}px`;
+    tip.style.maxHeight = `${Math.max(48, innerHeight - margin * 2)}px`;
+    // Measure against the full frame. A leftover left/bottom from NGL's
+    // viewport coordinates would wrap the text into a narrow column.
+    tip.style.left = "0px";
+    tip.style.top = "0px";
+    tip.style.right = "auto";
+    tip.style.bottom = "auto";
+    tip.style.visibility = "hidden";
+    tip.style.display = "block";
+    const width = tip.offsetWidth;
+    const height = tip.offsetHeight;
+    const rect = frame.getBoundingClientRect();
+    const pointerX = stage.mouseObserver.position.x - rect.left - frame.clientLeft;
+    const pointerY = stage.mouseObserver.position.y - rect.top - frame.clientTop;
+    const maxX = Math.max(margin, innerWidth - width - margin);
+    const maxY = Math.max(margin, innerHeight - height - margin);
+    let x = pointerX + gap;
+    let y = pointerY - height - gap;
+    if (x > maxX) x = pointerX - width - gap;
+    if (y < margin) y = pointerY + gap;
+    x = Math.min(Math.max(margin, x), maxX);
+    y = Math.min(Math.max(margin, y), maxY);
+    tip.style.left = `${Math.round(x)}px`;
+    tip.style.top = `${Math.round(y)}px`;
+    tip.style.visibility = "visible";
+  }
+
   async function loadViewer(scene) {
     disposeViewer();
     lightSiteName = (scene && scene.light_label) || "";
@@ -2525,6 +2575,8 @@
       // handler runs. Deleting a stick or dash invalidates that pick, and the
       // camera leaves the site.
       stage.mouseControls.remove("clickPick-*");
+      stage.mouseControls.remove("hoverPick");
+      stage.mouseControls.add("hoverPick", placeHoverLabel);
       siteResidue = scene.site
         ? { chain: String(scene.site.chain || "").trim(), resi: Number(scene.site.resi) }
         : null;

@@ -76,6 +76,8 @@ The two name fields are labels in the output files. They do not have to be PDB c
 | Protein harmonic restraints | Inside REFMAC refinement. Off by default. On holds every protein atom, in every chain, at its coordinates in the model. The site residue, additional copies, and neighbouring residues stay free |
 | Protein harmonic sigma (Å) | Width of that restraint. Default 0.1. Shown only while the protein harmonic switch is on and the section is on. Applied only when the cycle count is greater than zero |
 | Distance, angle, and dihedral restraints | Inside REFMAC refinement. Same fields as the omit map. Each switch starts off on this form |
+| Exclude van der Waals restraints | Inside REFMAC refinement. Same fields as the omit map. The switch starts off. Each pair is written as `vdwrestraints exclude between atoms` |
+| Exclude restraints | Inside REFMAC refinement. Same fields as the omit map. The switch starts off. `*` means every atom in that residue. Each line is written as `restraint exclude` |
 | Custom dictionary | Extra monomer library, inside REFMAC refinement. The file fields are shown only while that switch is on and the section is on. Read only when the cycle count is greater than zero |
 | Resolution source | Shell of the `DELFWT` coefficients. Explicit cutoffs show the two fields. The explicit pair stored on the form is 30.0–1.89 Å |
 | Extended map border | In the Resolution section. Padding around the model. Default 5 Å |

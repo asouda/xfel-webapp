@@ -69,15 +69,32 @@ WEIGHT -
 
 
 def exclude_restraint_keywords(specs) -> str:
-    """``RESTRAINT EXCLUDE RESIDUE`` lines for residues left out of restraints.
+    """``restraint exclude`` lines that turn off every restraint on an atom selection.
 
     Each spec is ``(chain, residue, atoms)``. An atom list of ``*`` means every
-    atom in that residue.
+    atom in that residue. The selection is ``residue <number> <chain> atoms <names>``.
     """
     lines = []
     for chain, resi, atoms in specs or []:
         atom_text = " ".join(str(atom) for atom in atoms)
-        lines.append(f"RESTRAINT EXCLUDE RESIDUE {int(resi)} {chain} ATOMS {atom_text}")
+        lines.append(f"restraint exclude residue {int(resi)} {chain} atoms {atom_text}")
+    return "\n".join(lines)
+
+
+def vdw_exclude_keywords(pairs) -> str:
+    """``vdwrestraints exclude between atoms`` lines for atom pairs.
+
+    Each pair is ``{"atom1": atom, "atom2": atom}``. An atom is ``chain``,
+    ``resi``, and ``name``.
+    """
+    lines = []
+    for pair in pairs or []:
+        first, second = pair["atom1"], pair["atom2"]
+        lines.append(
+            "vdwrestraints exclude between atoms "
+            f"first atom {first['name']} residue {int(first['resi'])} chain {first['chain']} "
+            f"second atom {second['name']} residue {int(second['resi'])} chain {second['chain']}"
+        )
     return "\n".join(lines)
 
 
@@ -87,14 +104,14 @@ def refmac_keywords(
     bref: str = "ANIS",
     refi_type: str = "REST",
     exclude=None,
+    vdw_exclude=None,
 ) -> str:
     """REFMAC standard input.
 
     External restraints, when present, come first, so they replace matching
     distances and angles from the CCP4 monomer library and from a ``libin``
     dictionary assigned on the command line. The fixed protocol follows.
-    ``RESTRAINT EXCLUDE`` lines, when present, come after that protocol.
-    ``NCYC`` comes last.
+    Exclusion lines, when present, come after that protocol. ``NCYC`` comes last.
 
     ``bref`` and ``refi_type`` are the ``REFI BREF`` and ``REFI TYPE`` tokens.
     The defaults keep the Fo−Fo zero-cycle job on anisotropic restrained
@@ -102,7 +119,8 @@ def refmac_keywords(
     defaults are isotropic and restrained.
 
     ``exclude`` is a list of ``(chain, residue, atoms)`` specs. An atom list of
-    ``*`` means every atom in that residue.
+    ``*`` means every atom in that residue. ``vdw_exclude`` is a list of atom
+    pairs left out of van der Waals restraints.
     """
     bref = str(bref).upper()
     refi_type = str(refi_type).upper()
@@ -116,7 +134,14 @@ def refmac_keywords(
     if leading and leading.strip():
         parts.append(leading.strip())
     parts.append(protocol.strip())
-    excluded = exclude_restraint_keywords(exclude)
+    excluded = "\n".join(
+        part
+        for part in (
+            exclude_restraint_keywords(exclude),
+            vdw_exclude_keywords(vdw_exclude),
+        )
+        if part
+    )
     if excluded:
         parts.append(excluded)
     return "\n".join(parts) + f"\nNCYC {int(ncyc)}\nEND"
@@ -967,7 +992,13 @@ def run_refinement(cfg: dict, emit) -> dict:
         exclude_specs = list(cfg.get("exclude_restraints") or [])
         exclude_text = exclude_restraint_keywords(exclude_specs)
         if exclude_text:
-            session.emit("REFMAC will leave these atoms out of restraints:\n" + exclude_text)
+            session.emit("REFMAC will turn off all restraints for these atoms:\n" + exclude_text)
+        vdw_pairs = list(cfg.get("vdw_exclude_pairs") or [])
+        vdw_text = vdw_exclude_keywords(vdw_pairs)
+        if vdw_text:
+            session.emit(
+                "REFMAC will leave van der Waals restraints off for these pairs:\n" + vdw_text
+            )
         if restraint_text:
             restraint_path = out / f"{dark_id}_external_restraints.txt"
             restraint_path.write_text(restraint_text + "\n")
@@ -986,6 +1017,7 @@ def run_refinement(cfg: dict, emit) -> dict:
                 bref=cfg.get("refmac_bref", "ISOT"),
                 refi_type=cfg.get("refmac_type", "REST"),
                 exclude=exclude_specs,
+                vdw_exclude=vdw_pairs,
             ),
             out / f"{dark_id}_vs_{light_id}_refmac{int(cfg['refmac_ncyc'])}.log",
         )

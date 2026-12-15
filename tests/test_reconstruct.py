@@ -1609,6 +1609,7 @@ class ReconstructFormTests(unittest.TestCase):
         self.assertFalse(cfg["harmonic_protein"])
         self.assertEqual(cfg["harmonic_protein_sigma"], 0.1)
         self.assertEqual(cfg["exclude_restraints"], [])
+        self.assertEqual(cfg["vdw_exclude_pairs"], [])
         self.assertEqual(cfg["candidate_atoms"], "missing")
         self.assertIsNone(cfg["additional_reconstruction"])
         self.assertTrue(cfg["restore_links"])
@@ -1716,6 +1717,59 @@ class ReconstructFormTests(unittest.TestCase):
         self.assertEqual(hidden["exclude_restraints"], [])
         self.assertEqual(on["exclude_restraints"], [("B", 601, ("*",)), ("A", 189, ("O5",))])
         self.assertIn("chain residue atoms", str(caught.exception))
+
+    def test_vdw_exclusions_follow_the_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hidden = parse_job(
+                "reconstruct",
+                self._form(
+                    root,
+                    use_vdw_exclude="on",
+                    vdw_exclude_atom_1="A 416 MN1",
+                    vdw_exclude_atom_2="A 189 OE2",
+                ),
+                {},
+                root,
+            )
+            on = parse_job(
+                "reconstruct",
+                self._form(
+                    root,
+                    use_refmac="on",
+                    use_vdw_exclude="on",
+                    use_exclude_restraints="on",
+                    vdw_exclude_atom_1="A 416 MN1",
+                    vdw_exclude_atom_2="A 189 OE2",
+                    exclude_restraints="B 601 *",
+                ),
+                {},
+                root,
+            )
+            with self.assertRaises(FormError) as caught:
+                parse_job(
+                    "reconstruct",
+                    self._form(
+                        root,
+                        use_refmac="on",
+                        use_vdw_exclude="on",
+                        vdw_exclude_atom_1="A 416 MN1",
+                        vdw_exclude_atom_2="",
+                    ),
+                    {},
+                    root,
+                )
+        self.assertEqual(hidden["vdw_exclude_pairs"], [])
+        self.assertEqual(hidden["exclude_restraints"], [])
+        self.assertEqual(
+            on["vdw_exclude_pairs"],
+            [{
+                "atom1": {"chain": "A", "resi": 416, "name": "MN1"},
+                "atom2": {"chain": "A", "resi": 189, "name": "OE2"},
+            }],
+        )
+        self.assertEqual(on["exclude_restraints"], [("B", 601, ("*",))])
+        self.assertIn("needs two atoms", str(caught.exception))
 
     def test_initial_omit_model_cycles_are_separate_from_later_steps(self):
         with tempfile.TemporaryDirectory() as tmp:

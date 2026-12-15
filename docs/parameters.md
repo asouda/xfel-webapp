@@ -19,7 +19,7 @@ Shared crystallographic meaning is on the [background](concepts.md) page. Each w
 | Extended map border (Å) | In the Resolution subframe. Padding around the model, in ångströms. Default 5 |
 | Phase source | Fo−Fo only. Default is the light validation file |
 | Sharpening ΔB (Å²) | 2mFo−DFc only. Default −40 |
-| REFMAC refinement | Omit map and reconstruction. The section starts off, which sets zero cycles. On shows cycles, B-factor refinement, refinement type, restraints, the protein harmonic restraint, and the custom dictionary |
+| REFMAC refinement | Omit map and reconstruction. The section starts off, which sets zero cycles. On shows cycles, B-factor refinement, refinement type, restraints, atoms excluded from restraints, van der Waals pair exclusions, the protein harmonic restraint, and the custom dictionary |
 | B-factor refinement | `REFI BREF`. ISOTropic (default), ANISotropic, MIXEd, or OVERall |
 | Refinement type | `REFI TYPE`. RESTrained (default) or UNREstrained |
 | REFMAC cycles | Shown while REFMAC refinement is on. `0` does not move atoms. The section off forces `0` |
@@ -114,7 +114,7 @@ The reconstruction form does not show the switches for Mn/Ca–O bonds, ray trac
 
 ## Omit-map restraints
 
-These fields are inside REFMAC refinement, on the omit map and the reconstruction. The section starts off. While it is off the fields are hidden, nothing from the section is submitted, and the cycle count is 0. Turn the section on to set cycles, `REFI BREF`, `REFI TYPE`, the restraints, the protein harmonic restraint, and a custom dictionary. `REFI BREF` is ISOTropic, ANISotropic, MIXEd, or OVERall, and the default is ISOTropic. `REFI TYPE` is RESTrained or UNREstrained, and the default is RESTrained. The Fo−Fo zero-cycle job is not this section. It stays `REFI TYPE REST` and `BREF ANIS`.
+These fields are inside REFMAC refinement, on the omit map and the reconstruction. The section starts off. While it is off the fields are hidden, nothing from the section is submitted, and the cycle count is 0. Turn the section on to set cycles, `REFI BREF`, `REFI TYPE`, the restraints, the exclusions, the protein harmonic restraint, and a custom dictionary. `REFI BREF` is ISOTropic, ANISotropic, MIXEd, or OVERall, and the default is ISOTropic. `REFI TYPE` is RESTrained or UNREstrained, and the default is RESTrained. The Fo−Fo zero-cycle job is not this section. It stays `REFI TYPE REST` and `BREF ANIS`.
 
 Distance lines accept two, three, or four fields:
 
@@ -141,6 +141,8 @@ MN1 O5 MN4 CA1 180 10
 ```
 
 The torsion is the angle between the plane of the first three atoms and the plane of the last three. A missing distance, angle, or dihedral keeps the value in the starting model. A missing sigma uses the form-wide sigma for that restraint. A distance and sigma on the line, such as `MN1 O5 2.40 0.50`, replace the form-wide values for that pair. The same applies to an angle line and a dihedral line. Each restraint group is applied only while its switch is on. External restraints replace the CCP4 monomer library for those atoms in `SITE_COPIES` only.
+
+Van der Waals exclusions and restraint exclusions start off. A van der Waals row names two atoms, each as `chain residue atom`. The two atoms can be in different residues. Each pair is written as `vdwrestraints exclude between atoms`. A restraint-exclusion line is `chain residue atoms`, for example `A 416 *` or `A 189 CA CB CG`. A star means every atom in that residue. Each line is written as `restraint exclude residue <number> <chain> atoms <names>`, which turns off every restraint on those atoms. Both apply to the whole model and are sent only while their switch is on and the REFMAC section is on.
 
 A custom dictionary is a `LIBIN` line. The file fields are shown only while its switch is on, and turning the switch off uses no dictionary. The file is passed only when the switch is on and the cycle count is greater than zero. Zero cycles keeps the CCP4 monomer library. The external restraints are read after the dictionary, so they replace matching distances, angles, and dihedrals in that file.
 

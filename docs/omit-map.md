@@ -183,13 +183,15 @@ The omit model’s own structure-factor file is not an input. \(F_o\) comes from
 
 | Choice | Effect |
 | --- | --- |
-| REFMAC refinement | Starts off, which forces zero cycles. On shows cycles, B-factor refinement, refinement type, the restraints, the protein harmonic restraint, and the custom dictionary |
+| REFMAC refinement | Starts off, which forces zero cycles. On shows cycles, B-factor refinement, refinement type, the restraints, the exclusions, the protein harmonic restraint, and the custom dictionary |
 | B-factor refinement | `REFI BREF`. ISOTropic (default), ANISotropic, MIXEd, or OVERall |
 | Refinement type | `REFI TYPE`. RESTrained (default) or UNREstrained |
 | REFMAC cycles | Shown while the section is on. `0` leaves atoms fixed. A larger integer refines against the observed amplitudes |
 | Distance restraints and distance sigma | Inside the section. Switch starts on. External distances. A sigma on a line replaces the field for that pair |
 | Angle restraints and angle sigma | Inside the section. Switch starts on. External angles, sigma in degrees. A sigma on a line replaces the field for that angle |
 | Dihedral restraints and dihedral sigma | Inside the section. Switch starts off. External torsions, four atoms, sigma in degrees. The default sigma is 10 |
+| Exclude van der Waals restraints | Inside the section. Switch starts off. Each row names a pair of atoms left out of antibumping restraints, written as `vdwrestraints exclude between atoms` |
+| Exclude restraints | Inside the section. Switch starts off. Each line names a chain, a residue, and atoms left out of every restraint. `*` means every atom in that residue. Written as `restraint exclude` |
 | Protein harmonic restraints and sigma | Inside the section. Switch starts off. Holds every protein atom, in every chain, except the site residue, additional copies, and neighbouring residues. Default sigma 0.1 Å. Applied only when the cycle count is greater than zero |
 | Custom dictionary | Inside the section. Switch starts off. Extra monomer library, used only when the switch is on and the cycle count is greater than zero. External restraints are read after it |
 | Resolution source | Shell of the `DELFWT` coefficients. Explicit cutoffs show the two fields |

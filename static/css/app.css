@@ -538,6 +538,7 @@ label.viewer-sigma-exact { flex-direction: row; align-items: center; gap: 4px; c
 .restraint-head, .restraint-row { display: grid; gap: 8px; align-items: center; }
 .restraint-head { color: var(--muted); font-size: 12px; }
 .restraint-distance .restraint-head, .restraint-distance .restraint-row { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(76px, 0.7fr) minmax(76px, 0.7fr) auto; }
+.restraint-pair .restraint-head, .restraint-pair .restraint-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
 .restraint-angle .restraint-head, .restraint-angle .restraint-row { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(76px, 0.7fr) minmax(76px, 0.7fr) auto; }
 .restraint-dihedral .restraint-head, .restraint-dihedral .restraint-row { grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(68px, 0.6fr) minmax(68px, 0.6fr) auto; }
 .restraint-row input { width: 100%; min-width: 0; }
@@ -606,6 +607,7 @@ tbody tr:hover { background: var(--hover); }
   .viewer-stage { height: 520px; min-height: 520px; }
   .map-center-xyz, .viewer-range, .site-row,
   .restraint-distance .restraint-head, .restraint-distance .restraint-row,
+  .restraint-pair .restraint-head, .restraint-pair .restraint-row,
   .restraint-angle .restraint-head, .restraint-angle .restraint-row,
   .restraint-dihedral .restraint-head, .restraint-dihedral .restraint-row { grid-template-columns: 1fr; }
   .restraint-head { display: none; }

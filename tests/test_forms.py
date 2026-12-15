@@ -30,6 +30,7 @@ from xfel_web.forms import (
     parse_dihedral_restraints,
     parse_distance_restraints,
     parse_exclude_restraints,
+    parse_vdw_exclude_pairs,
     parse_harmonic_atoms,
     parse_extra_residues,
     parse_job,
@@ -253,6 +254,30 @@ class ParseTests(unittest.TestCase):
             parse_exclude_restraints("A 416 * CA")
         with self.assertRaises(FormError):
             parse_exclude_restraints("AA 416 *")
+        self.assertEqual(
+            parse_vdw_exclude_pairs([
+                ("A 416 MN1", "A 416 O5"),
+                ("a 189 OE2", "B 601 CA"),
+                ("", ""),
+            ]),
+            [
+                {
+                    "atom1": {"chain": "A", "resi": 416, "name": "MN1"},
+                    "atom2": {"chain": "A", "resi": 416, "name": "O5"},
+                },
+                {
+                    "atom1": {"chain": "a", "resi": 189, "name": "OE2"},
+                    "atom2": {"chain": "B", "resi": 601, "name": "CA"},
+                },
+            ],
+        )
+        with self.assertRaises(FormError):
+            parse_vdw_exclude_pairs([("A 416 MN1", "A 416 mn1")])
+        with self.assertRaises(FormError):
+            parse_vdw_exclude_pairs([
+                ("A 416 MN1", "A 416 O5"),
+                ("A 416 O5", "A 416 MN1"),
+            ])
 
     def test_viewer_sigma_range(self):
         self.assertEqual(parse_viewer_sigma({"viewer_sigma_min": "-5", "viewer_sigma_max": "5"}), (-5.0, 5.0))
@@ -567,6 +592,7 @@ class RefinementFormTests(unittest.TestCase):
         self.assertFalse(cfg["harmonic_protein"])
         self.assertEqual(cfg["harmonic_protein_sigma"], 0.1)
         self.assertEqual(cfg["exclude_restraints"], [])
+        self.assertEqual(cfg["vdw_exclude_pairs"], [])
         self.assertEqual(cfg["map_center"], "residue")
         self.assertIsNone(cfg["map_center_xyz"])
         self.assertIsNone(cfg["additional_site"])
@@ -826,6 +852,7 @@ class RefinementFormTests(unittest.TestCase):
         self.assertFalse(cfg["harmonic_protein"])
         self.assertEqual(cfg["distance_restraints"], [])
         self.assertEqual(cfg["exclude_restraints"], [])
+        self.assertEqual(cfg["vdw_exclude_pairs"], [])
 
     def test_exclude_restraints_follow_the_switch(self):
         text = "A 416 *\nA 189 CA CB CG"
@@ -870,6 +897,75 @@ class RefinementFormTests(unittest.TestCase):
         self.assertEqual(off["exclude_restraints"], [])
         self.assertEqual(on["exclude_restraints"], [("A", 416, ("*",)), ("A", 189, ("CA", "CB", "CG"))])
         self.assertIn("residue number", str(caught.exception))
+
+    def test_vdw_exclusions_follow_the_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hidden = parse_job(
+                "refinement",
+                self._form(
+                    root,
+                    use_vdw_exclude="on",
+                    vdw_exclude_atom_1=["A 416 MN1"],
+                    vdw_exclude_atom_2=["A 416 O5"],
+                ),
+                {},
+                root,
+            )
+            off = parse_job(
+                "refinement",
+                self._form(
+                    root,
+                    use_refmac="on",
+                    vdw_exclude_atom_1=["A 416 MN1"],
+                    vdw_exclude_atom_2=["A 416 O5"],
+                ),
+                {},
+                root,
+            )
+            on = parse_job(
+                "refinement",
+                self._form(
+                    root,
+                    use_refmac="on",
+                    use_vdw_exclude="on",
+                    vdw_exclude_atom_1=["A 416 MN1", ""],
+                    vdw_exclude_atom_2=["A 189 OE2", ""],
+                ),
+                {},
+                root,
+            )
+            with self.assertRaises(FormError) as empty_pairs:
+                parse_job(
+                    "refinement",
+                    self._form(root, use_refmac="on", use_vdw_exclude="on"),
+                    {},
+                    root,
+                )
+            with self.assertRaises(FormError) as repeated:
+                parse_job(
+                    "refinement",
+                    self._form(
+                        root,
+                        use_refmac="on",
+                        use_vdw_exclude="on",
+                        vdw_exclude_atom_1=["A 416 MN1", "A 416 O5"],
+                        vdw_exclude_atom_2=["A 416 O5", "A 416 MN1"],
+                    ),
+                    {},
+                    root,
+                )
+        self.assertEqual(hidden["vdw_exclude_pairs"], [])
+        self.assertEqual(off["vdw_exclude_pairs"], [])
+        self.assertEqual(
+            on["vdw_exclude_pairs"],
+            [{
+                "atom1": {"chain": "A", "resi": 416, "name": "MN1"},
+                "atom2": {"chain": "A", "resi": 189, "name": "OE2"},
+            }],
+        )
+        self.assertIn("at least one atom pair", str(empty_pairs.exception))
+        self.assertIn("repeats an atom pair", str(repeated.exception))
 
     def test_protein_harmonic_sigma_follows_the_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1107,12 +1203,37 @@ class RefmacKeywordTests(unittest.TestCase):
         self.assertTrue(text.startswith("exte dist first chain A\nMAKE -"))
         self.assertIn(
             "WEIGHT -\n    AUTO\n"
-            "RESTRAINT EXCLUDE RESIDUE 416 A ATOMS *\n"
-            "RESTRAINT EXCLUDE RESIDUE 189 A ATOMS CA CB CG\n"
+            "restraint exclude residue 416 A atoms *\n"
+            "restraint exclude residue 189 A atoms CA CB CG\n"
             "NCYC 4\nEND",
             text,
         )
+        self.assertNotIn("restraint exclude", refmac_keywords(4, exclude=[]))
         self.assertNotIn("RESTRAINT EXCLUDE", refmac_keywords(4, exclude=[]))
+
+    def test_vdw_pairs_and_atom_selections_are_written_before_the_cycle_count(self):
+        text = refmac_keywords(
+            3,
+            "exte dist first chain A",
+            bref="ISOT",
+            exclude=[("A", 189, ("CA", "CB")), ("D", 601, ("*",))],
+            vdw_exclude=[{
+                "atom1": {"chain": "A", "resi": 416, "name": "MN1"},
+                "atom2": {"chain": "B", "resi": 189, "name": "OE2"},
+            }],
+        )
+        self.assertIn(
+            "WEIGHT -\n    AUTO\n"
+            "restraint exclude residue 189 A atoms CA CB\n"
+            "restraint exclude residue 601 D atoms *\n"
+            "vdwrestraints exclude between atoms first atom MN1 residue 416 chain A "
+            "second atom OE2 residue 189 chain B\n"
+            "NCYC 3\nEND",
+            text,
+        )
+        bare = refmac_keywords(1, vdw_exclude=[])
+        self.assertNotIn("vdwrestraints", bare)
+        self.assertNotIn("restraint exclude", bare)
 
 
 def _write_map(path, values, *, nxyz, starts, axes, cell, symops, arms):

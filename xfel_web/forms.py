@@ -394,7 +394,9 @@ def parse_dihedral_restraints(rows: list[tuple[str, ...]]) -> list[dict]:
     return specs
 
 
-def parse_exclude_restraints(text: str) -> list[tuple[str, int, tuple[str, ...]]]:
+def parse_exclude_restraints(
+    text: str, *, what: str = "Exclude-restraint"
+) -> list[tuple[str, int, tuple[str, ...]]]:
     """Lines of ``chain residue atoms``. ``*`` means every atom in the residue."""
     specs = []
     for line_no, raw in enumerate(text.splitlines(), start=1):
@@ -404,32 +406,61 @@ def parse_exclude_restraints(text: str) -> list[tuple[str, int, tuple[str, ...]]
         parts = line.replace(",", " ").split()
         if len(parts) < 3:
             raise FormError(
-                f"Exclude-restraint line {line_no} should be 'chain residue atoms', "
+                f"{what} line {line_no} should be 'chain residue atoms', "
                 "for example 'A 416 *' or 'A 189 CA CB CG'."
             )
         chain, resi_text, *atoms = parts
         if len(chain) != 1 or not chain.isalnum():
             raise FormError(
-                f"Exclude-restraint line {line_no}: chain must be a single letter or digit."
+                f"{what} line {line_no}: chain must be a single letter or digit."
             )
         try:
             resi = int(resi_text)
         except ValueError as exc:
             raise FormError(
-                f"Exclude-restraint line {line_no}: residue number is not an integer."
+                f"{what} line {line_no}: residue number is not an integer."
             ) from exc
         if any(atom == "*" for atom in atoms) and atoms != ["*"]:
             raise FormError(
-                f"Exclude-restraint line {line_no}: '*' means every atom and must be the only atom token."
+                f"{what} line {line_no}: '*' means every atom and must be the only atom token."
             )
         normalized = []
         for atom in atoms:
             if atom != "*" and not _ATOM_NAME_RE.match(atom):
                 raise FormError(
-                    f"Exclude-restraint line {line_no}: atom {atom!r} is not a PDB atom name."
+                    f"{what} line {line_no}: atom {atom!r} is not a PDB atom name."
                 )
             normalized.append("*" if atom == "*" else atom.upper())
         specs.append((chain, resi, tuple(normalized)))
+    return specs
+
+
+def parse_vdw_exclude_pairs(rows: list[tuple[str, ...]]) -> list[dict]:
+    """Rows of two atoms left out of van der Waals restraints.
+
+    A blank row is skipped. The same atom twice, or the same pair again, is rejected.
+    Pair order does not matter.
+    """
+    specs = []
+    seen: set[frozenset[tuple]] = set()
+    for index, row in enumerate(rows, start=1):
+        atom1_text, atom2_text = (list(row) + ["", ""])[:2]
+        label = f"Van der Waals row {index}"
+        atom1 = _atom_field(atom1_text, f"{label}, first atom")
+        atom2 = _atom_field(atom2_text, f"{label}, second atom")
+        if atom1 is None and atom2 is None:
+            continue
+        if atom1 is None or atom2 is None:
+            raise FormError(f"{label} needs two atoms, each as 'chain residue atom'.")
+        identity1 = (atom1["chain"], atom1["resi"], atom1["name"])
+        identity2 = (atom2["chain"], atom2["resi"], atom2["name"])
+        if identity1 == identity2:
+            raise FormError(f"{label} names the same atom twice.")
+        key = frozenset((identity1, identity2))
+        if key in seen:
+            raise FormError(f"{label} repeats an atom pair.")
+        seen.add(key)
+        specs.append({"atom1": atom1, "atom2": atom2})
     return specs
 
 
@@ -595,10 +626,28 @@ def _active_restraints(form, refine: bool):
 
 
 def _exclude_restraints(form, refine: bool) -> list[tuple[str, int, tuple[str, ...]]]:
-    """Residues left out of REFMAC restraints. The switch is read only while REFMAC is on."""
+    """Atoms left out of every REFMAC restraint. The switch is read only while REFMAC is on.
+
+    A line may name atoms, or ``*`` for every atom in the residue.
+    """
     if not refine or not _flag(form, "use_exclude_restraints"):
         return []
     return parse_exclude_restraints(_text(form, "exclude_restraints"))
+
+
+def _vdw_exclude_pairs(form, refine: bool) -> list[dict]:
+    """Atom pairs left out of van der Waals restraints. Read only while REFMAC is on."""
+    if not refine or not _flag(form, "use_vdw_exclude"):
+        return []
+    specs = parse_vdw_exclude_pairs(
+        _form_rows(form, ("vdw_exclude_atom_1", "vdw_exclude_atom_2"))
+    )
+    if not specs:
+        raise FormError(
+            "Van der Waals exclusions need at least one atom pair, "
+            "such as 'A 416 MN1' and 'A 416 O5'."
+        )
+    return specs
 
 
 def _link_record_file(form, files, output_dir: Path, project: Path) -> Path | None:
@@ -940,6 +989,7 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
                 "refmac_bref": bref,
                 "refmac_type": refi_type,
                 "exclude_restraints": _exclude_restraints(form, refine),
+                "vdw_exclude_pairs": _vdw_exclude_pairs(form, refine),
                 "harmonic_atoms": harmonic_atoms,
                 "harmonic_sigma": harmonic_sigma,
                 "harmonic_protein": harmonic_protein,
@@ -1002,6 +1052,7 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
         harmonic_positions, harmonic_position_atoms, harmonic_position_sigma = _position_harmonics(form, refine)
         harmonic_protein, harmonic_protein_sigma = _protein_harmonic(form, refine)
         exclude_restraints = _exclude_restraints(form, refine)
+        vdw_exclude_pairs = _vdw_exclude_pairs(form, refine)
         restore_links = _flag(form, "restore_links")
         cfg["show_oec_bonds"] = False
         cfg["ray_trace"] = True
@@ -1025,6 +1076,7 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
                 "dihedral_restraints": dihedrals,
                 "dihedral_sigma": dihedral_sigma,
                 "exclude_restraints": exclude_restraints,
+                "vdw_exclude_pairs": vdw_exclude_pairs,
                 "custom_dictionary": custom_dictionary,
                 "positive_levels": positive,
                 "negative_levels": negative,

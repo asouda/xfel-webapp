@@ -22,6 +22,46 @@ OEO      OEO 'CA-MN4-O5 CLUSTER                   ' NON-POLYMER        10  10 .
 UNL      UNL 'Unknown                             ' LIGAND            108  40 .
 # ------------------------------------------------------
 #
+# --- LIST OF LINKS ---
+#
+data_link_list
+loop_
+_chem_link.id
+_chem_link.comp_id_1
+_chem_link.mod_id_1
+_chem_link.group_comp_1
+_chem_link.comp_id_2
+_chem_link.mod_id_2
+_chem_link.group_comp_2
+_chem_link.name
+ I170OD1  ASP  . . OEI  . . 'ASP OD1 - OEI MN4'
+ I170OD2  ASP  . . OEI  . . 'ASP OD2 - OEI CA1'
+ I189OE1  GLU  . . OEI  . . 'GLU OE1 - OEI CA1'
+ I189OE2  GLU  . . OEI  . . 'GLU OE2 - OEI MN1'
+ I332NE2  HIS  . . OEI  . . 'HIS NE2 - OEI MN1'
+ I333OE1  GLU  . . OEI  . . 'GLU OE1 - OEI MN3'
+ I333OE2  GLU  . . OEI  . . 'GLU OE2 - OEI MN4'
+ I342OD1  ASP  . . OEI  . . 'ASP OD1 - OEI MN2'
+ I342OD2  ASP  . . OEI  . . 'ASP OD2 - OEI MN1'
+ I344O    ALA  . . OEI  . . 'ALA O - OEI CA1'
+ I344OXT  ALA  . . OEI  . . 'ALA OXT - OEI MN2'
+ I354OE1  OEI  . . GLU  . . 'OEI MN2 - GLU OE1'
+ I354OE2  OEI  . . GLU  . . 'OEI MN3 - GLU OE2'
+ O170OD1  ASP  . . OEO  . . 'ASP OD1 - OEO MN4'
+ O170OD2  ASP  . . OEO  . . 'ASP OD2 - OEO CA1'
+ O189OE1  GLU  . . OEO  . . 'GLU OE1 - OEO CA1'
+ O189OE2  GLU  . . OEO  . . 'GLU OE2 - OEO MN1'
+ O332NE2  HIS  . . OEO  . . 'HIS NE2 - OEO MN1'
+ O333OE1  GLU  . . OEO  . . 'GLU OE1 - OEO MN3'
+ O333OE2  GLU  . . OEO  . . 'GLU OE2 - OEO MN4'
+ O342OD1  ASP  . . OEO  . . 'ASP OD1 - OEO MN2'
+ O342OD2  ASP  . . OEO  . . 'ASP OD2 - OEO MN1'
+ O344O    ALA  . . OEO  . . 'ALA O - OEO CA1'
+ O344OXT  ALA  . . OEO  . . 'ALA OXT - OEO MN2'
+ O354OE1  OEO  . . GLU  . . 'OEO MN2 - GLU OE1'
+ O354OE2  OEO  . . GLU  . . 'OEO MN3 - GLU OE2'
+# ------------------------------------------------------
+#
 # --- DESCRIPTION OF MONOMERS ---
 #
 data_comp_HEC
@@ -2441,42 +2481,6 @@ _chem_comp_plane_atom.dist_esd
 # REFMAC log, as written in the LINK records); esd 0.050 A
 # Ids: I = OEI (chain A), O = OEO (chain a); residue number + ligand atom
 #
-data_link_list
-loop_
-_chem_link.id
-_chem_link.comp_id_1
-_chem_link.mod_id_1
-_chem_link.group_comp_1
-_chem_link.comp_id_2
-_chem_link.mod_id_2
-_chem_link.group_comp_2
-_chem_link.name
- I170OD1  ASP  . . OEI  . . 'ASP OD1 - OEI MN4'
- I170OD2  ASP  . . OEI  . . 'ASP OD2 - OEI CA1'
- I189OE1  GLU  . . OEI  . . 'GLU OE1 - OEI CA1'
- I189OE2  GLU  . . OEI  . . 'GLU OE2 - OEI MN1'
- I332NE2  HIS  . . OEI  . . 'HIS NE2 - OEI MN1'
- I333OE1  GLU  . . OEI  . . 'GLU OE1 - OEI MN3'
- I333OE2  GLU  . . OEI  . . 'GLU OE2 - OEI MN4'
- I342OD1  ASP  . . OEI  . . 'ASP OD1 - OEI MN2'
- I342OD2  ASP  . . OEI  . . 'ASP OD2 - OEI MN1'
- I344O    ALA  . . OEI  . . 'ALA O - OEI CA1'
- I344OXT  ALA  . . OEI  . . 'ALA OXT - OEI MN2'
- I354OE1  OEI  . . GLU  . . 'OEI MN2 - GLU OE1'
- I354OE2  OEI  . . GLU  . . 'OEI MN3 - GLU OE2'
- O170OD1  ASP  . . OEO  . . 'ASP OD1 - OEO MN4'
- O170OD2  ASP  . . OEO  . . 'ASP OD2 - OEO CA1'
- O189OE1  GLU  . . OEO  . . 'GLU OE1 - OEO CA1'
- O189OE2  GLU  . . OEO  . . 'GLU OE2 - OEO MN1'
- O332NE2  HIS  . . OEO  . . 'HIS NE2 - OEO MN1'
- O333OE1  GLU  . . OEO  . . 'GLU OE1 - OEO MN3'
- O333OE2  GLU  . . OEO  . . 'GLU OE2 - OEO MN4'
- O342OD1  ASP  . . OEO  . . 'ASP OD1 - OEO MN2'
- O342OD2  ASP  . . OEO  . . 'ASP OD2 - OEO MN1'
- O344O    ALA  . . OEO  . . 'ALA O - OEO CA1'
- O344OXT  ALA  . . OEO  . . 'ALA OXT - OEO MN2'
- O354OE1  OEO  . . GLU  . . 'OEO MN2 - GLU OE1'
- O354OE2  OEO  . . GLU  . . 'OEO MN3 - GLU OE2'
 #
 data_link_I170OD1
 #
@@ -2502,7 +2506,7 @@ _chem_link_bond.atom_id_2
 _chem_link_bond.type
 _chem_link_bond.value_dist
 _chem_link_bond.value_dist_esd
- I170OD2  1 OD2  2 CA1  single  2.404  0.050
+ I170OD2  1 OD2  2 CA1  single  2.403  0.050
 #
 data_link_I189OE1
 #
