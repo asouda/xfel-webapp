@@ -440,8 +440,9 @@
             <option value="REST" selected>RESTrained</option>
             <option value="UNRE">UNREstrained</option>
           </select>
-          <span class="hint">REFMAC keyword <code>REFI TYPE</code>. Restrained is the default. Unrestrained refinement ignores geometry.</span>
+          <span class="hint">REFMAC keyword <code>REFI TYPE</code>. Restrained is the default. Unrestrained refinement ignores geometry, and the restraint sections below stay hidden.</span>
         </label>
+        <div id="restraint-fields" class="panel-fields">
         <fieldset>
           <legend>Distance restraints</legend>
           <label class="check">
@@ -655,6 +656,7 @@
             </div>
           </div>
         </fieldset>
+        </div>
       </div>
     </div>
     {% endif %}

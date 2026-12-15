@@ -260,6 +260,21 @@
   });
   document.querySelectorAll(".panel-switch").forEach((box) => syncPanel(box));
 
+  function syncRefinementType() {
+    const type = form.querySelector('[name="refmac_type"]');
+    const restraints = document.getElementById("restraint-fields");
+    if (!type || !restraints) return;
+    restraints.hidden = type.value === "UNRE";
+    const refmac = form.querySelector('[name="use_refmac"]');
+    if (refmac) syncPanel(refmac);
+  }
+
+  const refmacType = form.querySelector('[name="refmac_type"]');
+  if (refmacType) {
+    refmacType.addEventListener("change", syncRefinementType);
+    syncRefinementType();
+  }
+
   form.addEventListener("click", (event) => {
     const add = event.target.closest(".restraint-add");
     if (add) {

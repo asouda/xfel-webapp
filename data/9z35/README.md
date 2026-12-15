@@ -64,6 +64,28 @@ MN1 Cartesian coordinates extracted from the original PDB atom records (Å):
 | B | OEY A 601 MN1 | -34.830 |  39.328 | 366.977 |
 | B | OEY a 601 MN1 | -87.321 | -16.388 | 331.972 |
 
+## Closest confA waters to OEC fragment waters 991–994
+
+Nearest `HOH` oxygen in `9z35_confA.pdb` for each water in the OEC fragment PDBs. Distances are Cartesian (Å).
+
+### `9z35_OECA2.pdb`
+
+| OECA2 water | Coordinates | Closest water in confA | Distance (Å) |
+|---|---|---|---:|
+| A 991 | -33.691, 35.110, 361.640 | A 712 | 0.332 |
+| A 992 | -35.346, 37.350, 361.802 | A 814 | 0.346 |
+| A 993 | -34.033, 40.401, 362.391 | A 856 | 0.251 |
+| A 994 | -31.940, 42.349, 363.754 | A 738 | 0.196 |
+
+### `9z35_OECB2.pdb`
+
+| OECB2 water | Coordinates | Closest water in confA | Distance (Å) |
+|---|---|---|---:|
+| a 991 | -88.517, -9.502, 333.600 | a 702 | 0.264 |
+| a 992 | -86.870, -10.518, 331.327 | a 765 | 0.376 |
+| a 993 | -87.996, -12.784, 328.929 | a 816 | 0.286 |
+| a 994 | -90.006, -14.821, 327.892 | a 729 | 0.174 |
+
 ## Comparison integrity checks
 
 | Check | Conformation A | Conformation B |
