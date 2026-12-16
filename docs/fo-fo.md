@@ -19,7 +19,7 @@ Fig. 1a of Wang, Armstrong, and Batista, [Proc. Natl. Acad. Sci. U.S.A. 118, e20
 
 `6w1o` and `6w1v` are larger than one classic PDB file, so the repository stores each coordinate set as the two RCSB bundles. Bundle 1 contains the oxygen-evolving complex used for this figure. The form takes one coordinate file per structure: point it at bundle 1, or at a single merged `6w1o.pdb` / `6w1v.pdb` of the same entry if you have one. The mmCIF files are gzip-compressed. Give the form the `.gz` path; a name that ends in `.gz` is decompressed with `gunzip` before `cif2mtz` reads it.
 
-On `6w1v`, chain `A` residue **416** is ligand `OEY`, the major (75%) 2F cluster, which includes O6. Residue **415** is `OEX`, the minor conformation without O6. On `6w1o` the cluster is `OEX` at residue **414**. Set the site to chain `A`, residue `416`, and list D1-Glu189 (`A 189`) as a neighbouring residue. The published figure is contoured at \(+5\), \(+4\), and \(+3\sigma\) (blue, cyan, green) and at \(-4\) and \(-3\sigma\) (red, salmon). The form’s default PNG levels are \(3\), \(4\), and \(5\) for both signs.
+On `6w1v`, chain `A` residue **416** is ligand `OEY`, the major (75%) 2F cluster, which includes O6. Residue **415** is `OEX`, the minor conformation without O6. On `6w1o` the cluster is `OEX` at residue **414**. The form opens on `OEX` A602 from `9z35`. Replace that with chain `A`, residue `416`, and list D1-Glu189 (`A 189`) as a neighbouring residue. The published figure is contoured at \(+5\), \(+4\), and \(+3\sigma\) (blue, cyan, green) and at \(-4\) and \(-3\sigma\) (red, salmon). The form’s default PNG levels are \(3\), \(4\), and \(5\) for both signs.
 
 The same programs work for any other isomorphous pair. Change the six files, the site, and the contour levels.
 
@@ -29,7 +29,7 @@ The programs run in this order: `cif2mtz`, `refmac5` for zero cycles, `mtzdump`,
 
 **1. Check the programs and the files.** CCP4 is expected at `/Applications/ccp4-9` unless the form names another suite prefix. The job sources `bin/ccp4.setup-sh` and looks for `cif2mtz`, `refmac5`, `cad`, `scaleit`, `fft`, and `mtzdump`. Coot comes from that CCP4 tree. PyMOL must be on `PATH`. An empty or missing file stops the job before a map is written.
 
-**2. Inspect the light model and choose the site.** The **List hetero residues** button reads the light coordinates, skips water and common lipids and pigments, and lists chain, residue number, residue name, atom count, and occupancy. For this example, confirm `OEY` A416, then keep that chain and residue. The job checks that the residue exists, lists its atom names, and prints the centroid Coot will centre on.
+**2. Inspect the light model and choose the site.** The **List hetero residues** button reads the light coordinates, skips water and common lipids and pigments, and lists chain, residue number, residue name, atom count, and occupancy. For this example, replace the prefilled `OEX` A602 list with `OEY` A416. The job checks that the residue exists, lists its atom names, and prints the centroid Coot will centre on.
 
 **3. Convert reflections to MTZ.** `cif2mtz` reads each structure-factor mmCIF and each validation mmCIF and writes `{id}-sf.mtz` and `{id}_validation_2fo-fc_map_coef.mtz`. For `6w1o` and `6w1v` the structure-factor loop holds intensities (`intensity_meas`, `intensity_sigma`). `cif2mtz` stores them as `I` and `SIGI`. The validation loop holds `FWT`, `PHWT`, and `FOM`. Nothing is scaled or transformed yet; the MTZ is the same list of reflections in the binary layout the later programs read.
 
@@ -112,7 +112,7 @@ LABIN F1=F_LIGHT SIG1=SIGF_LIGHT F2=F_DARK SIG2=SIGF_DARK PHI=PHI_REF
 
 **9. Cover the light model.** While the FFT-grid switch is off, the app repeats the unit cell and pads the grid by the extended map border (default 5 Å) around the light coordinates, writing `*_extended.ccp4`. The sigma stays the value from `fft`. A finer custom grid skips this pad. Later steps use that extended map.
 
-**10. Export the site fragment.** Headless Coot loads the extended map as a difference map and the light coordinates, centres on the centroid of `OEY` A416 (and on any extra copies listed on the form), and writes a sphere of radius equal to the clip radius (default 10 Å). The σ value passed into the Coot script affects only the contour drawn inside that Coot session. The voxels in the `.map` file are the clipped map.
+**10. Export the site fragment.** Headless Coot loads the extended map as a difference map and the light coordinates, centres on the centroid of the site residue, and writes a sphere of radius equal to the clip radius (default 10 Å). An additional site is a second clip. The σ value passed into the Coot script affects only the contour drawn inside that Coot session. The voxels in the `.map` file are the clipped map.
 
 **11. Contour and render.** PyMOL loads the light coordinates and the fragment. For each positive PNG level it builds a surface at \(+n\sigma\), and for each negative level a surface at \(-n\sigma\).
 
@@ -123,7 +123,7 @@ LABIN F1=F_LIGHT SIG1=SIGF_LIGHT F2=F_DARK SIG2=SIGF_DARK PHI=PHI_REF
 
 A fourth level uses the colours `density` and `hotpink`. Separate positive and negative lists override the shared PNG list, so the figure can be \(+5\sigma\) and \(-3\sigma\), which is close to the published Fig. 1a colouring. The carve radius (default 3 Å) keeps each surface near the displayed atoms. `OEY` A416 and D1-Glu189 are shown; the rest of the model stays hidden. Oxygen-evolving-complex bonds, including O6 when that atom exists, are drawn when the atom names are present.
 
-The browser viewer then loads the same fragment and draws one isosurface. The slider and the number box move that single contour between the viewer sigma minimum and maximum (default \(-5\) to \(5\)). Blue/red colouring paints positive density blue and negative density red, darker farther from zero. Temperature colouring paints the low end of the range cold and the high end hot. The saved PNG remains the PyMOL rendering at the PNG sigma levels.
+The browser viewer then loads the same fragment and draws one isosurface. The slider and the number box move that single contour between the viewer sigma minimum and maximum (default \(-5\) to \(5\)). **σ** is the sigma of this clip, and **e/Å³** is its absolute density. Blue/red colouring paints positive density blue and negative density red, darker farther from zero. Temperature colouring paints the low end of the range cold and the high end hot. The saved PNG remains the PyMOL rendering at the PNG sigma levels.
 
 Outputs:
 

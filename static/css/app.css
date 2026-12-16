@@ -402,7 +402,7 @@ figure img {
 .viewer-light .hint { flex-basis: 100%; margin: 0; }
 .viewer-light .viewer-transparency { flex: 1 1 220px; }
 .viewer-style,
-.viewer-stage { --viewer-side: 132px; --viewer-gap: 14px; }
+.viewer-stage { --viewer-side: 164px; --viewer-gap: 14px; }
 .viewer-style {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--viewer-side);
@@ -470,16 +470,16 @@ figure img {
   overflow: hidden;
 }
 .viewer-sigma-label { color: var(--muted); font-size: 13px; text-align: center; }
-.viewer-sigma-readout { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.viewer-sigma-readout { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
 label.viewer-sigma-exact { flex-direction: row; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; }
 .viewer-sigma-exact input[type="number"] {
-  width: 4.8em;
+  width: 6.6em;
   padding: 7px 6px;
   border-radius: 10px;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
-.viewer-sigma-exact span { color: var(--ink); }
+.viewer-sigma-exact span { color: var(--ink); white-space: nowrap; }
 .viewer-sigma-swatch {
   width: 16px;
   height: 16px;
@@ -529,7 +529,9 @@ label.viewer-sigma-exact { flex-direction: row; align-items: center; gap: 4px; c
   accent-color: var(--accent);
 }
 .viewer-sigma .viewer-style-group { flex-direction: column; }
+.viewer-sigma .viewer-contour-units { flex-direction: row; }
 .viewer-sigma .pill { width: 100%; padding: 7px 8px; font-size: 13px; }
+.viewer-sigma .viewer-contour-units .pill { width: auto; flex: 1 1 0; padding: 6px 4px; font-size: 12px; }
 .viewer-sigma .pill[aria-pressed="true"] { background: var(--pill-solid-bg); color: var(--pill-solid-fg); border-color: var(--pill-solid-bg); font-weight: 600; }
 .viewer-sigma input:disabled { opacity: 0.55; }
 .viewer-sigma-note { margin: 0; font-size: 12px; line-height: 1.35; }
@@ -603,7 +605,7 @@ tbody tr:hover { background: var(--hover); }
   main, .site-footer { padding-left: 18px; padding-right: 18px; }
   .actions { flex-direction: column; align-items: stretch; }
   .files div { grid-template-columns: 1fr; }
-  .viewer-style, .viewer-stage { --viewer-side: 112px; }
+  .viewer-style, .viewer-stage { --viewer-side: 156px; }
   .viewer-stage { height: 520px; min-height: 520px; }
   .map-center-xyz, .viewer-range, .site-row,
   .restraint-distance .restraint-head, .restraint-distance .restraint-row,

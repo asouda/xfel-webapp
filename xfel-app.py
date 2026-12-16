@@ -79,10 +79,6 @@ WORKFLOWS = {
             "dark_id": "6w1o",
             "light_id": "6w1v",
             "phase_source": "light_validation",
-            "site_chain": "A",
-            "site_resi": "416",
-            "site_label": "OEC",
-            "extra_residues": "A 189 GLU189",
             "sigma_levels": "3, 4, 5",
             "surface": "mesh",
             "lowres": "20",
@@ -113,10 +109,6 @@ WORKFLOWS = {
         "defaults": {
             "dark_id": "6w1v_omitO6_single_confB",
             "light_id": "6w1v",
-            "site_chain": "A",
-            "site_resi": "416",
-            "site_label": "OEC",
-            "extra_residues": "A 189 GLU189",
             "sigma_levels": "3.5",
             "surface": "mesh",
             "refmac_ncyc": "0",
@@ -158,10 +150,6 @@ WORKFLOWS = {
         "defaults": {
             "dark_id": "6w1v_omitO6_single_confB",
             "light_id": "6w1v",
-            "site_chain": "A",
-            "site_resi": "416",
-            "site_label": "OEC",
-            "extra_residues": "A 189 GLU189",
             "sigma_levels": "3.5",
             "surface": "mesh",
             "refmac_ncyc": "0",
@@ -212,10 +200,6 @@ WORKFLOWS = {
         "defaults": {
             "pdb_id": "9z35",
             "delta_b": "-40",
-            "site_chain": "A",
-            "site_resi": "601",
-            "site_label": "OEC",
-            "extra_residues": "A 189 GLU189",
             "sigma_levels": "2, 3.5",
             "viewer_sigma_min": "1",
             "viewer_sigma_max": "5",
@@ -228,6 +212,39 @@ WORKFLOWS = {
     },
 }
 
+# Monomer A and Monomer B from data/9z35/9z35_ConfA_OEX_site.txt.
+# The first line of each list is the site. The rest are neighbouring residues.
+_MONOMER_A_NEIGHBOURS = "\n".join(
+    [
+        "A 170 ASP",
+        "A 189 GLU",
+        "A 332 HIS",
+        "A 333 GLU",
+        "A 342 ASP",
+        "A 344 ALA",
+        "C 354 GLU",
+        "A 712 HOH",
+        "A 738 HOH",
+        "A 814 HOH",
+        "A 856 HOH",
+    ]
+)
+_MONOMER_B_NEIGHBOURS = "\n".join(
+    [
+        "a 170 ASP",
+        "a 189 GLU",
+        "a 332 HIS",
+        "a 333 GLU",
+        "a 342 ASP",
+        "a 344 ALA",
+        "c 354 GLU",
+        "a 702 HOH",
+        "a 729 HOH",
+        "a 765 HOH",
+        "a 816 HOH",
+    ]
+)
+
 SHARED_DEFAULTS = {
     "ccp4_root": "/Applications/ccp4-9",
     "resolution_source": "sf",
@@ -237,6 +254,14 @@ SHARED_DEFAULTS = {
     "contour_mode": "sigma",
     "viewer_sigma_min": "-5",
     "viewer_sigma_max": "5",
+    "site_chain": "A",
+    "site_resi": "602",
+    "site_label": "OEX",
+    "extra_residues": _MONOMER_A_NEIGHBOURS,
+    "alt_site_chain": "a",
+    "alt_site_resi": "602",
+    "alt_site_label": "OEX",
+    "alt_extra_residues": _MONOMER_B_NEIGHBOURS,
 }
 
 

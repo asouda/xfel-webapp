@@ -17,9 +17,9 @@ The form is set up on PDB `9z35`, the room-temperature XFEL structure of the two
 
 The mmCIF files are gzip-compressed. Point the form at the `.gz` path; a name that ends in `.gz` is decompressed with `gunzip` before `cif2mtz`.
 
-The site is chain `A` residue **601**, ligand `OEY`, the major oxygen-evolving complex in this entry, drawn with D1-Glu189 (`A 189`). Residue numbers do not transfer from `6w1v`, where the corresponding cluster is `OEY` A416. Use **List hetero residues** on the file you actually load.
+The deposited site is chain `A` residue **601**, ligand `OEY`, the major oxygen-evolving complex in this entry, drawn with D1-Glu189 (`A 189`). The form opens on conformation A instead: `OEX` A602 and the Monomer A neighbours in `data/9z35/9z35_ConfA_OEX_site.txt`, with Monomer B ready as the additional site. Replace those fields for `9z35.pdb`. Residue numbers do not transfer from `6w1v`, where the corresponding cluster is `OEY` A416. Use **List hetero residues** on the file you actually load.
 
-The figure is sharpened with \(\Delta B = -40\) Å² and drawn as solid surfaces at \(2.0\sigma\) and \(3.5\sigma\) of that sharpened map. The viewer slider for this workflow defaults to the range \(1\) to \(5\sigma\).
+The figure is sharpened with \(\Delta B = -40\) Å² and drawn as solid surfaces at \(2.0\sigma\) and \(3.5\sigma\) of that sharpened map. The viewer slider for this workflow defaults to the range \(1\) to \(5\). **σ** and **e/Å³** switch that range after the job.
 
 ### How the 9z35 map is calculated
 
@@ -27,7 +27,7 @@ The programs run in this order: `cif2mtz`, `mtzdump`, `fft` with `SCALE F1` set 
 
 **1. Check the programs and the files.** The programs are `cif2mtz`, `fft`, and `mtzdump`. Coot comes from the CCP4 tree. PyMOL must be on `PATH`. The three input files must already exist.
 
-**2. Inspect the coordinates and choose the site.** **List hetero residues** reads `9z35.pdb`. Confirm `OEY` A601, and keep D1-Glu189 in the neighbouring-residue list. The job checks the residue, prints its atom names, and prints the centroid used for the clip.
+**2. Inspect the coordinates and choose the site.** **List hetero residues** reads `9z35.pdb`. Replace the prefilled `OEX` A602 list with `OEY` A601, and keep D1-Glu189 in the neighbouring-residue list. The job checks the residue, prints its atom names, and prints the centroid used for the clip.
 
 **3. Convert both reflection files.** `cif2mtz` writes `9z35-sf.mtz` from the structure-factor mmCIF and `9z35_validation_2fo-fc_map_coef.mtz` from the coefficient mmCIF. The structure-factor conversion is repeated even when an extended map is reused, so the resolution range can still be reported. The coefficient MTZ contains `FWT`, `PHWT`, and `FOM`. `FWT` is already the weighted amplitude \(2m|F_o|-D|F_c|\). `PHWT` is the model phase. `FOM` is the figure of merit that was used to build `FWT`; the transform leaves it unread.
 
@@ -74,7 +74,7 @@ SCALE F1 1.0 <ΔB>
 
 A negative number in the level list is drawn red. The default list is positive density only. A fourth positive level uses the colour `density`. The carve radius (default 3 Å) keeps each surface near the displayed atoms.
 
-The browser viewer draws one isosurface of the same fragment, between the viewer sigma minimum and maximum. For this workflow those defaults are \(1\) and \(5\). Blue/red colouring paints positive density blue. Temperature colouring runs from cold at the low end of the slider to hot at the high end. The PNG remains the PyMOL figure at \(2.0\sigma\) and \(3.5\sigma\).
+The browser viewer draws one isosurface of the same fragment, between the viewer sigma minimum and maximum. For this workflow those defaults are \(1\) and \(5\). **σ** is the sigma of this clip, and **e/Å³** is its absolute density. Blue/red colouring paints positive density blue. Temperature colouring runs from cold at the low end of the slider to hot at the high end. The PNG remains the PyMOL figure at \(2.0\sigma\) and \(3.5\sigma\).
 
 Outputs:
 
@@ -122,7 +122,7 @@ The structure name is a short label in output file names. It does not have to be
 | Resolution source | Fourier shell. Explicit cutoffs show the two fields. The high-resolution cutoff should respect the `FWT` limit printed in the log |
 | Custom FFT grid for the final map | Off samples at that shell with `fft`. On, a smaller number sums that finer grid directly, with zero amplitude beyond `FWT` |
 | PNG sigma levels | Contours of the sharpened map. `1.2` is a single envelope nearer the classical \(1\sigma\) view. The worked example uses \(2\) and \(3.5\) |
-| Viewer sigma minimum and maximum | Range of the one browser isosurface. Defaults are \(1\) and \(5\) for this workflow |
+| Viewer sigma minimum and maximum | Range of the one browser isosurface. Defaults are \(1\) and \(5\) for this workflow. **σ** and **e/Å³** switch that range after the job |
 | Surface | `mesh` is a wireframe. The worked example uses `solid` |
 | Extended map border | Padding around the model when the Fourier map is expanded. Default 5 Å |
 | Recompute the map | Turn on after changing \(\Delta B\), the resolution shell, or the FFT grid |

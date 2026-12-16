@@ -50,9 +50,11 @@ Activated-state occupancy in these experiments is often only 10–30 %. The diff
 
 ## What a σ level means here
 
-`CONTOUR_MODE = "sigma"` asks PyMOL to normalise the CCP4 map so that its root-mean-square value is 1. A contour of `3` is then $3\sigma$ of that map. `"absolute"` turns the normalisation off and treats the numbers as raw map units.
+`CONTOUR_MODE = "sigma"` asks PyMOL to normalise the CCP4 map so that its root-mean-square value is 1. A contour of `3` is then $3\sigma$ of that map. `"absolute"` turns the normalisation off and treats the numbers as raw map units. That choice is the Contour field on the form, and it is how the PyMOL PNG is drawn. The browser starts in the same units and can switch afterwards.
 
-The σ you contour is the σ of the map that was written. For the sharpened 2mFo−DFc workflow, that is the sharpened map. Changing $\Delta B$ changes the features and the root-mean-square, so $1.5\sigma$ after sharpening is a different surface from $1.5\sigma$ with $\Delta B = 0$.
+The σ PyMOL uses is the σ of the map that was written. For the sharpened 2mFo−DFc workflow, that is the sharpened map. Changing $\Delta B$ changes the features and the root-mean-square, so $1.5\sigma$ after sharpening is a different surface from $1.5\sigma$ with $\Delta B = 0$.
+
+In the browser, σ is the sigma of the loaded map clip, the Coot fragment. A level of $n$ is the mean of the clip voxels plus $n$ times their root-mean-square. **e/Å³** is that same contour as the density stored on the clip, in electrons per cubic angstrom. The two buttons convert the current level and the slider ends, so the isosurface stays on the same contour.
 
 The Coot σ slider is a display setting inside Coot. The voxels written to the fragment are unchanged. Contouring happens later, in PyMOL.
 
@@ -100,7 +102,7 @@ After the map exists, the workflows do the same three things, and then open the 
 
 ### Clip a site fragment
 
-Headless Coot (`--no-graphics --script`) loads that extended map, centres on the centroid of each residue in `SITE_COPIES`, and writes a sphere of radius `EXPORT_RADIUS_A` (default 10 Å). Difference workflows load the map as a difference map. The 2mFo−DFc workflow loads it as a regular map.
+Headless Coot (`--no-graphics --script`) loads that extended map and writes a sphere of radius `EXPORT_RADIUS_A` (default 10 Å). The clip is centered on the geometric centre of the site residue. On the omit map and the reconstruction, Map center can instead be a Cartesian point in the model frame, which is how a site whose atoms were removed from the omit model is still clipped. An additional site, when that switch is on, is a second clip with its own centre. Difference workflows load the map as a difference map. The 2mFo−DFc workflow loads it as a regular map. Fo−Fo and the sharpened map center the additional clip on its residue. The omit map and the reconstruction can center it on a Cartesian point as well.
 
 The generated Coot script is Python 2, because the CCP4 `coot` wrapper still ships a Python 2 interpreter.
 
@@ -122,9 +124,9 @@ PyMOL is always re-run. Contour, colour, and camera changes do not require a new
 
 The page then loads the same model and the same clipped map with NGL. The viewer draws one isosurface. The PNG sigma levels are the contours in the PyMOL figure; the slider does not change that PNG.
 
-The slider runs from the viewer sigma minimum to the viewer sigma maximum on the form. The number box sets any sigma inside that range. The starting level is the PNG level closest to zero that still sits inside the range. Difference maps default to \(-5\) through \(5\). The sharpened \(2mF_o-DF_c\) map defaults to \(1\) through \(5\).
+The slider runs from the viewer sigma minimum to the viewer sigma maximum on the form. The number box sets any level inside that range. The starting level is the PNG level closest to zero that still sits inside the range. Difference maps default to \(-5\) through \(5\). The sharpened \(2mF_o-DF_c\) map defaults to \(1\) through \(5\). **σ** and **e/Å³** switch that range between the sigma of the loaded clip and its absolute density. The PNG sigma levels are not changed.
 
-Two colourings are available. Blue/red paints positive sigma blue and negative sigma red, darker farther from zero, and paints zero grey. Temperature paints the low end of the slider cold (deep blue) and the high end hot (deep red), through cyan, yellow, and orange. Solid and mesh switch the isosurface style, and the transparency slider runs from opaque to clear.
+Two colourings are available. Blue/red paints a positive level blue and a negative level red, darker farther from zero, and paints zero grey. Temperature paints the low end of the slider cold (deep blue) and the high end hot (deep red), through cyan, yellow, and orange. Solid and mesh switch the isosurface style, and the transparency slider runs from opaque to clear.
 
 The edit buttons act on the model in the viewer. Add bond and Add distance each take two atom clicks. Delete removes a stick, or the bond and distance between two atoms. Add label shows an atom name, and a second click removes it. Distance labels turn the ångström lengths on the dashed lines on or off. Save PNG writes the orientation currently on screen. Reset view returns the camera to the site.
 

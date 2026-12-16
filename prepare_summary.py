@@ -12,9 +12,12 @@ its own list: ``--resid`` for site 0 and ``--resid1`` for site 1. When
 ``--resid1`` is omitted, site 1 is the additional site plus the neighbouring
 residues saved from the reconstruction form in ``inputs/sites.json``.
 When Schrödinger is installed, the Maestro project stores its own copy of
-those residues and of each map, so the archive can be moved on its own. When
-it is not installed, the summary writes ``loadMaestro.cmd`` instead, and that
-script opens the linked files in this directory.
+those residues and of each map, so the archive can be moved on its own. Each
+entry is titled reference, omit, final, or the step name. A residue that is
+not an amino acid or water is a ligand, and neighbouring amino acids stay
+protein. When Schrödinger is not installed, the summary writes
+``loadMaestro.cmd`` instead, and that script opens the linked files in this
+directory.
 
 A single-site run is read from ``r-iteration-##``. Those files are stored
 with ``step##`` at the start of the name, so the viewers list them as step01,
@@ -1579,21 +1582,31 @@ def _maestro_import_line(filename: str, title: str) -> str:
 
 
 def _maestro_map_lines(entry_id: int, item: MapCopy) -> list[str]:
-    """White mesh for one map, with the volume and its outline box hidden.
+    """Fo-Fc mesh pair for one difference map, with the volume hidden.
 
-    ``visimport`` names the surface from the file stem. The volume uses that
-    same name, which is what ``volumedisplay`` hides.
+    ``visimport`` names the positive surface from the file stem and, for an
+    Fo-Fc map, pairs it with the negative surface of that name plus ``-``.
+    The volume uses the file stem, which is what ``volumedisplay`` hides.
+    Both contours use the same absolute level: one sigma below the highest
+    density. Positive density is blue and negative density is red.
     """
     filename = _data_name(item.path)
     surface = Path(filename).stem
+    negative = surface + "-"
     quoted = _mae_quote(surface)
+    quoted_negative = _mae_quote(negative)
     return [
-        f"visimport entry={entry_id} {_mae_quote(filename)}",
-        f"surfacesetisovalue {quoted} entry={entry_id} isovalue={item.level:.8f}",
+        f"visimport entry={entry_id} map_type={_mae_quote('Fo-Fc')} {_mae_quote(filename)}",
+        f"surfacesetisovalue {quoted} entry={entry_id} isovalue={item.level:.8f} "
+        "invert_for_paired_surface=true",
         f"surfacestyle {quoted} entry={entry_id} style=mesh",
+        f"surfacestyle {quoted_negative} entry={entry_id} style=mesh",
         f"surfacescheme {quoted} entry={entry_id} scheme={_mae_quote('Color')} "
-        f"color={_mae_quote('white')}",
+        f"color={_mae_quote('blue')}",
+        f"surfacescheme {quoted_negative} entry={entry_id} scheme={_mae_quote('Color')} "
+        f"color={_mae_quote('red')}",
         f"surfacedisplay entry={entry_id} display=true {quoted}",
+        f"surfacedisplay entry={entry_id} display=true {quoted_negative}",
         f"volumedisplay entry={entry_id} display=false bounding_box=false {quoted}",
     ]
 
@@ -1639,9 +1652,10 @@ def write_maestro_commands(
                 "# the only entry in the Workspace when the script finishes.",
                 "# The initial omit model and the final refined model are",
                 "# ball-and-stick in VMD Name colors, with no green atom.",
-                "# The Fo-Fc clip is imported into the final entry. It is a",
-                "# white mesh at one sigma below the highest density. The",
-                "# volume and its outline box are hidden.",
+                "# The Fo-Fc clip is imported into the final entry as an Fo-Fc",
+                "# map. Positive density is a blue mesh and negative density",
+                "# is a red mesh, both at one sigma below the highest density.",
+                "# The volume and its outline box are hidden.",
                 "# Only the residues named below are shown. Chain a is not chain A.",
             ]
             if omit
@@ -1653,8 +1667,10 @@ def write_maestro_commands(
                 "# is bright green.",
                 "# The reconstructed final model uses the same colors, with no",
                 "# green atom.",
-                "# Each map is a white mesh at one sigma below the highest density",
-                "# in that map. The volume and its outline box are hidden.",
+                "# Each map is imported as an Fo-Fc map. Positive density is a blue",
+                "# mesh and negative density is a red mesh, both at one sigma",
+                "# below the highest density in that map. The volume and its",
+                "# outline box are hidden.",
                 "# Only the residues named below are shown. Chain a is not chain A.",
             ]
         ),
@@ -1826,7 +1842,10 @@ def _atom_payload(record: AtomRecord | None) -> dict | None:
 
 def _pdb_payload(item: FilteredPdb) -> dict:
     return {
-        "path": str(item.structure_path or item.path),
+        "path": str(item.path),
+        "structure_path": (
+            None if item.structure_path is None else str(item.structure_path)
+        ),
         "natoms": item.natoms,
         "highlight": _atom_payload(item.highlight),
         "highlight_index": item.highlight_index,
@@ -1887,6 +1906,7 @@ def _atom_from_payload(data: dict | None) -> AtomRecord | None:
 
 
 def _pdb_from_payload(data: dict) -> FilteredPdb:
+    raw_clip = data.get("structure_path")
     return FilteredPdb(
         path=Path(data["path"]),
         natoms=data["natoms"],
@@ -1894,6 +1914,7 @@ def _pdb_from_payload(data: dict) -> FilteredPdb:
         highlight_index=data["highlight_index"],
         newest_source=_atom_from_payload(data["newest_source"]),
         newest_source_kept=data["newest_source_kept"],
+        structure_path=None if not raw_clip else Path(raw_clip),
     )
 
 
@@ -2006,21 +2027,10 @@ def _style_structure(
         chosen.color = _BRIGHT_GREEN
 
 
-def _add_map(proj, row, item: MapCopy, label: str) -> int:
-    """Attach a white mesh of ``item`` to a project row. Return vertex count.
+def _isosurface(ivol, center, level: float, name: str, color: tuple[int, int, int]):
+    """One mesh of ``ivol`` at ``level``, typed as an Fo-Fc contour."""
+    from schrodinger.infra import mmsurf    # type: ignore[import-not-found]
 
-    The volume is copied into the project, including when ``item.path`` is a
-    symbolic link, so the archive does not depend on that link later.
-    """
-    from schrodinger.infra import mmproj, mmsurf    # type: ignore[import-not-found]
-
-    ivol, center, _kind, _comment = mmsurf.mmvisio_read_ccp4(str(item.path))
-    entry_index = mmproj.mmproj_project_entry_id_to_index(
-        proj.handle, int(row.entry_id)
-    )
-    mmproj.mmproj_index_entry_add_volume(proj.handle, entry_index, ivol)
-    level = float(item.level)
-    mmsurf.mmsurf_set_gen_isolines(True)
     surface = mmsurf.mmsurf_new_isosurface(
         ivol,
         level,
@@ -2032,26 +2042,241 @@ def _add_map(proj, row, item: MapCopy, label: str) -> int:
         0,
     )
     mmsurf.mmsurf_generate_molecular_isolines(ivol, surface)
-    mmsurf.mmsurf_set_name(surface, label)
-    mmsurf.mmsurf_set_rgb_color(surface, (255, 255, 255))
+    mmsurf.mmsurf_set_name(surface, name)
+    mmsurf.mmsurf_set_surface_type(surface, "Fo-Fc")
+    mmsurf.mmsurf_set_rgb_color(surface, color)
     mmsurf.mmsurf_set_style(surface, mmsurf.MMSURF_STYLE_MESH)
     mmsurf.mmsurf_set_transparency(surface, 0)
     mmsurf.mmsurf_set_visibility(surface, True)
     volume_name = mmsurf.mmvol_get_name(ivol)
     mmsurf.mmsurf_set_volume_name(surface, volume_name)
     mmsurf.mmsurf_set_scheme_volume_name(surface, volume_name)
+    return surface
+
+
+def _add_map(proj, row, item: MapCopy, label: str) -> int:
+    """Attach an Fo-Fc mesh pair of ``item`` to a project row.
+
+    The volume is copied into the project, including when ``item.path`` is a
+    symbolic link, so the archive does not depend on that link later. The
+    positive contour is blue and the negative contour is red. They share one
+    absolute level, one sigma below the highest density, and Maestro pairs
+    them because the negative surface name is the positive name plus ``-``.
+    The returned count is the number of vertices in both meshes. The volume
+    itself stays hidden.
+    """
+    from schrodinger.infra import _mmsurf, mmproj, mmsurf    # type: ignore[import-not-found]
+
+    ivol, center, _kind, _comment = mmsurf.mmvisio_read_ccp4(str(item.path))
+    entry_index = mmproj.mmproj_project_entry_id_to_index(
+        proj.handle, int(row.entry_id)
+    )
+    mmproj.mmproj_index_entry_add_volume(proj.handle, entry_index, ivol)
+    level = float(item.level)
+    mmsurf.mmsurf_set_gen_isolines(True)
+    negative_name = _mmsurf.mmsurf_get_paired_name(label)
+    positive = _isosurface(ivol, center, level, label, (0, 0, 255))
+    negative = _isosurface(ivol, center, -level, negative_name, (255, 0, 0))
     mmsurf.mmvol_set_visible(ivol, False)
-    mmproj.mmproj_index_entry_add_surface(proj.handle, entry_index, surface, None)
-    return int(mmsurf.mmsurf_get_num_vertices(surface))
+    mmproj.mmproj_index_entry_add_surface(proj.handle, entry_index, positive, None)
+    mmproj.mmproj_index_entry_add_surface(proj.handle, entry_index, negative, None)
+    return int(mmsurf.mmsurf_get_num_vertices(positive)) + int(
+        mmsurf.mmsurf_get_num_vertices(negative)
+    )
+
+
+_WATER_NAMES = frozenset({"HOH", "WAT", "DOD", "H2O", "TIP", "SPC"})
+# Full source structures, reused while one project is written.
+_MAESTRO_SOURCES: dict[Path, object] = {}
+
+
+def _residue_key(atom) -> tuple[str, int, str]:
+    return (atom.chain, atom.resnum, atom.inscode or " ")
+
+
+def _is_protein_residue(atoms) -> bool:
+    """A residue with a carbon alpha. Calcium named CA1 is not one."""
+    return any(atom.element == "C" and atom.pdbname.strip() == "CA" for atom in atoms)
+
+
+def _is_water_residue(atoms) -> bool:
+    return bool(atoms) and atoms[0].pdbres.strip() in _WATER_NAMES
+
+
+def _read_maestro_source(path: Path):
+    from schrodinger import structure
+
+    key = path.expanduser().resolve()
+    source = _MAESTRO_SOURCES.get(key)
+    if source is None:
+        source = structure.Structure.read(str(key))
+        _MAESTRO_SOURCES[key] = source
+    return source
+
+
+def _extract_residues(source, keys: set[tuple[str, int, str]]):
+    indices = [atom.index for atom in source.atom if _residue_key(atom) in keys]
+    return source.extract(indices)
+
+
+def _protein_residue_numbers(source) -> dict[tuple[str, str], list[int]]:
+    grouped: dict[tuple[str, int, str], list] = {}
+    for atom in source.atom:
+        grouped.setdefault(_residue_key(atom), []).append(atom)
+    numbers: dict[tuple[str, str], list[int]] = {}
+    for (chain, resnum, inscode), atoms in grouped.items():
+        if _is_protein_residue(atoms):
+            numbers.setdefault((chain, inscode), []).append(resnum)
+    for key in numbers:
+        numbers[key] = sorted(set(numbers[key]))
+    return numbers
+
+
+def _connect_ligand_residue(model, atoms) -> None:
+    """Join one site residue into a single covalent molecule.
+
+    Maestro ignores zero-order bonds when it decides what a ligand is, so a
+    metal cluster whose oxygens are only coordinated stays several pieces and
+    is labeled Other. Single bonds are added only inside this residue.
+    """
+    index = {atom.index: atom for atom in atoms}
+    for bond in list(model.bond):
+        if bond.order == 0 and bond.atom1.index in index and bond.atom2.index in index:
+            bond.order = 1
+    parent = {atom.index: atom.index for atom in atoms}
+
+    def find(item: int) -> int:
+        while parent[item] != item:
+            parent[item] = parent[parent[item]]
+            item = parent[item]
+        return item
+
+    def union(left: int, right: int) -> None:
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    for bond in model.bond:
+        if (
+            bond.order >= 1
+            and bond.atom1.index in index
+            and bond.atom2.index in index
+        ):
+            union(bond.atom1.index, bond.atom2.index)
+    components: dict[int, list] = {}
+    for atom in atoms:
+        components.setdefault(find(atom.index), []).append(atom)
+    roots = list(components)
+    if len(roots) < 2:
+        return
+    anchor = components[roots[0]][0]
+    for root in roots[1:]:
+        model.addBond(anchor, components[root][0], 1)
+
+
+def _connect_ligand_residues(model) -> None:
+    grouped: dict[tuple[str, int, str], list] = {}
+    for atom in model.atom:
+        grouped.setdefault(_residue_key(atom), []).append(atom)
+    for atoms in grouped.values():
+        if _is_protein_residue(atoms) or _is_water_residue(atoms):
+            continue
+        _connect_ligand_residue(model, atoms)
+
+
+def _protein_ligand_keys(model) -> set[tuple[str, int, str]]:
+    """Amino acids Maestro currently calls a ligand."""
+    from schrodinger.structutils import analyze
+
+    grouped: dict[tuple[str, int, str], list] = {}
+    for atom in model.atom:
+        grouped.setdefault(_residue_key(atom), []).append(atom)
+    hits: set[tuple[str, int, str]] = set()
+    for ligand in analyze.find_ligands(model):
+        for index in ligand.atom_indexes:
+            key = _residue_key(model.atom[index])
+            atoms = grouped.get(key)
+            if atoms and _is_protein_residue(atoms):
+                hits.add(key)
+    return hits
+
+
+def _with_protein_context(source, shown: set[tuple[str, int, str]]):
+    """Displayed amino acids stay protein, and each other residue is a ligand.
+
+    A short peptide is small enough for Maestro to call it a ligand. Residues
+    further along that chain are included until the chain is too long to be a
+    ligand. The caller hides those extra residues, so the Workspace still
+    shows the selected site. A residue that is not protein and not water, the
+    site cluster, is connected into one ligand.
+    """
+    included = set(shown)
+    numbers = _protein_residue_numbers(source)
+    model = _extract_residues(source, included)
+    for _ in range(80):
+        _connect_ligand_residues(model)
+        hits = _protein_ligand_keys(model)
+        if not hits:
+            return model
+        added = False
+        chains = {(chain, inscode) for chain, _resnum, inscode in hits}
+        for chain, inscode in chains:
+            targets = [
+                resnum
+                for hit_chain, resnum, hit_code in hits
+                if hit_chain == chain and hit_code == inscode
+            ]
+            present = {
+                resnum
+                for hit_chain, resnum, hit_code in included
+                if hit_chain == chain and hit_code == inscode
+            }
+            available = [
+                resnum
+                for resnum in numbers.get((chain, inscode), ())
+                if resnum not in present
+            ]
+            if not targets or not available:
+                continue
+            neighbor = min(
+                available,
+                key=lambda resnum: min(abs(resnum - target) for target in targets),
+            )
+            included.add((chain, neighbor, inscode))
+            added = True
+        if not added:
+            return model
+        model = _extract_residues(source, included)
+    _connect_ligand_residues(model)
+    return model
+
+
+def _maestro_model(pdb: FilteredPdb, title: str, *, silver: bool, highlight: bool):
+    """The structure imported for one Maestro entry."""
+    from schrodinger import structure
+
+    clip_path = pdb.structure_path or pdb.path
+    clip = structure.Structure.read(str(clip_path))
+    shown = {_residue_key(atom) for atom in clip.atom}
+    source_path = pdb.path.expanduser().resolve()
+    if clip_path.expanduser().resolve() == source_path:
+        source = clip
+    else:
+        source = _read_maestro_source(pdb.path)
+    model = _with_protein_context(source, shown)
+    _style_structure(model, pdb, silver=silver, highlight=highlight)
+    for atom in model.atom:
+        if _residue_key(atom) not in shown:
+            atom.visible = False
+    model.title = title
+    return model
 
 
 def _import_entry(
     proj, pdb: FilteredPdb, title: str, *, silver: bool, highlight: bool
 ):
-    from schrodinger import structure
-
-    model = structure.Structure.read(str(pdb.structure_path or pdb.path))
-    _style_structure(model, pdb, silver=silver, highlight=highlight)
+    model = _maestro_model(pdb, title, silver=silver, highlight=highlight)
     return proj.importStructure(model, name=title)
 
 
@@ -2076,6 +2301,7 @@ def _write_maestro_project(
 
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
+    mmsurf.mmsurf_initialize(mm.MMERR_DEFAULT_HANDLER)
     mmsurf.mmvisio_initialize(mm.MMERR_DEFAULT_HANDLER)
     work = Path(tempfile.mkdtemp(prefix="xfel-maestro-"))
     project_dir = work / "loadMaestro.prj"
@@ -2136,6 +2362,7 @@ def _write_maestro_project(
             written.replace(path)
         print(f"maestro: {path}")
     finally:
+        _MAESTRO_SOURCES.clear()
         shutil.rmtree(work, ignore_errors=True)
 
 

@@ -42,6 +42,8 @@
   const surfaceSigmaScale = document.getElementById("surface-sigma-scale");
   const surfaceSigmaSwatch = document.getElementById("surface-sigma-swatch");
   const surfaceSigmaNote = document.getElementById("viewer-sigma-note");
+  const contourUnitSigma = document.getElementById("contour-unit-sigma");
+  const contourUnitAbsolute = document.getElementById("contour-unit-absolute");
   const colorSigned = document.getElementById("color-signed");
   const colorTemperature = document.getElementById("color-temperature");
   const viewerLight = document.getElementById("viewer-light");
@@ -88,6 +90,10 @@
   let surfaceSigmaLevel = 3;
   let colorScale = "signed";
   let contourIsSigma = true;
+  // null follows the scene. true is sigma of the clip, false is e/Å³.
+  let contourUnitChosen = null;
+  let clipMean = NaN;
+  let clipRms = NaN;
   let sigmaTimer = 0;
   let surfaceGeneration = 0;
   const SigmaColor = window.XFELSigma;
@@ -667,6 +673,7 @@
     jobId = null;
     resultShown = false;
     shownView = null;
+    contourUnitChosen = null;
     setViewerTitle(null);
     if (continueButton) continueButton.hidden = true;
     if (stopButton) stopButton.hidden = true;
@@ -2212,6 +2219,74 @@
     return SigmaColor ? SigmaColor.formatSigma(value) : String(value);
   }
 
+  // NGL draws a sigma contour of this clip at mean + sigma * rms, where rms is
+  // the root-mean-square of the clip voxels. Absolute density is that map value.
+  function readClipScale(component) {
+    clipMean = NaN;
+    clipRms = NaN;
+    const volume = component && component.volume;
+    if (!volume) return;
+    const mean = Number(volume.mean);
+    const rms = Number(volume.rms);
+    if (Number.isFinite(mean)) clipMean = mean;
+    if (Number.isFinite(rms) && rms > 0) clipRms = rms;
+  }
+
+  function clipScaleReady() {
+    return Number.isFinite(clipMean) && clipRms > 0;
+  }
+
+  function sigmaToAbsolute(sigma) {
+    return Number((clipMean + sigma * clipRms).toPrecision(12));
+  }
+
+  function absoluteToSigma(value) {
+    return Number(((value - clipMean) / clipRms).toPrecision(12));
+  }
+
+  function contourStep() {
+    if (contourIsSigma || !clipScaleReady()) return 0.1;
+    const target = clipRms * 0.1;
+    if (!(target > 0)) return 0.01;
+    const exp = Math.floor(Math.log10(target));
+    const magnitude = 10 ** exp;
+    const base = target / magnitude;
+    const nice = base < 1.5 ? 1 : base < 3.5 ? 2 : base < 7.5 ? 5 : 10;
+    return nice * magnitude;
+  }
+
+  function stepDecimals(step) {
+    if (!(step > 0) || !Number.isFinite(step)) return 1;
+    let scaled = step;
+    let decimals = 0;
+    while (decimals < 8 && Math.abs(scaled - Math.round(scaled)) > 1e-6) {
+      scaled *= 10;
+      decimals += 1;
+    }
+    return decimals;
+  }
+
+  function snapToStep(value, step) {
+    const decimals = stepDecimals(step);
+    const scale = 10 ** decimals;
+    const scaledStep = Math.round(step * scale);
+    if (!scaledStep) return value;
+    const units = Math.round(Math.round(value * scale) / scaledStep);
+    return (units * scaledStep) / scale;
+  }
+
+  function formatContour(value) {
+    if (!Number.isFinite(value)) return "";
+    if (contourIsSigma) return formatSigma(value);
+    const decimals = Math.max(4, stepDecimals(contourStep()));
+    const scale = 10 ** decimals;
+    return String(Math.round(value * scale) / scale);
+  }
+
+  function contourUnitName() {
+    return contourIsSigma ? "sigma" : "electrons per cubic angstrom";
+  }
+
   function sigmaScaleGradient() {
     const steps = 16;
     const stops = [];
@@ -2224,10 +2299,13 @@
   }
 
   function sigmaNoteText() {
-    if (colorScale === "temperature") {
-      return "Temperature scale: cold blue at the low end of the range, hot red at the high end.";
-    }
-    return "Blue is positive density and red is negative density. Darker shades are farther from zero.";
+    const color = colorScale === "temperature"
+      ? "Temperature scale: cold blue at the low end of the range, hot red at the high end."
+      : "Blue is positive density and red is negative density. Darker shades are farther from zero.";
+    const unit = contourIsSigma
+      ? "The level is sigma of this map clip."
+      : "The level is absolute density of this map clip, in electrons per Å³.";
+    return `${color} ${unit}`;
   }
 
   function parseSigmaText(text) {
@@ -2241,38 +2319,54 @@
     return value >= sigmaMin - 1e-6 && value <= sigmaMax + 1e-6;
   }
 
+  function syncContourUnitButtons(enabled) {
+    const convertible = enabled && clipScaleReady();
+    if (contourUnitSigma) {
+      contourUnitSigma.disabled = !enabled || (!contourIsSigma && !convertible);
+      contourUnitSigma.setAttribute("aria-pressed", contourIsSigma ? "true" : "false");
+    }
+    if (contourUnitAbsolute) {
+      contourUnitAbsolute.disabled = !enabled || (contourIsSigma && !convertible);
+      contourUnitAbsolute.setAttribute("aria-pressed", contourIsSigma ? "false" : "true");
+    }
+  }
+
   function paintSigmaReadout(source) {
     const color = colorForSigma(surfaceSigmaLevel);
-    if (surfaceSigma && source !== "slider") surfaceSigma.value = String(surfaceSigmaLevel);
-    if (surfaceSigmaValue && source !== "number" && document.activeElement !== surfaceSigmaValue) {
-      surfaceSigmaValue.value = formatSigma(surfaceSigmaLevel);
-    }
-    if (surfaceSigmaMin) surfaceSigmaMin.textContent = formatSigma(sigmaMin);
-    if (surfaceSigmaMax) surfaceSigmaMax.textContent = formatSigma(sigmaMax);
+    const step = String(contourStep());
+    const shown = formatContour(surfaceSigmaLevel);
+    const unit = contourUnitName();
+    if (surfaceSigmaMin) surfaceSigmaMin.textContent = formatContour(sigmaMin);
+    if (surfaceSigmaMax) surfaceSigmaMax.textContent = formatContour(sigmaMax);
     if (surfaceSigma) {
       surfaceSigma.min = String(sigmaMin);
       surfaceSigma.max = String(sigmaMax);
-      surfaceSigma.step = "0.1";
+      surfaceSigma.step = step;
+      if (source !== "slider") surfaceSigma.value = String(surfaceSigmaLevel);
       surfaceSigma.style.accentColor = color;
-      const unit = contourIsSigma ? "sigma" : "map units";
-      surfaceSigma.setAttribute("aria-valuetext", `${formatSigma(surfaceSigmaLevel)} ${unit}`);
+      surfaceSigma.setAttribute("aria-valuetext", `${shown} ${unit}`);
     }
     if (surfaceSigmaValue) {
       surfaceSigmaValue.min = String(sigmaMin);
       surfaceSigmaValue.max = String(sigmaMax);
-      surfaceSigmaValue.step = "0.1";
-      surfaceSigmaValue.setAttribute("aria-label", contourIsSigma ? "Exact sigma" : "Exact contour level");
+      surfaceSigmaValue.step = step;
+      if (source !== "number" && document.activeElement !== surfaceSigmaValue) {
+        surfaceSigmaValue.value = shown;
+      }
+      surfaceSigmaValue.setAttribute(
+        "aria-label",
+        contourIsSigma ? "Exact sigma" : "Exact density in electrons per cubic angstrom",
+      );
     }
-    if (surfaceSigmaLabel) surfaceSigmaLabel.textContent = contourIsSigma ? "Sigma" : "Level";
-    if (surfaceSigmaUnit) surfaceSigmaUnit.textContent = contourIsSigma ? "σ" : "";
+    if (surfaceSigmaLabel) surfaceSigmaLabel.textContent = contourIsSigma ? "Sigma" : "Density";
+    if (surfaceSigmaUnit) surfaceSigmaUnit.textContent = contourIsSigma ? "σ" : "e/Å³";
     if (surfaceSigmaSwatch) {
       surfaceSigmaSwatch.style.background = color;
-      surfaceSigmaSwatch.title = contourIsSigma
-        ? `${formatSigma(surfaceSigmaLevel)} σ`
-        : formatSigma(surfaceSigmaLevel);
+      surfaceSigmaSwatch.title = contourIsSigma ? `${shown} σ` : `${shown} e/Å³`;
     }
     if (surfaceSigmaScale) surfaceSigmaScale.style.background = sigmaScaleGradient();
     if (surfaceSigmaNote) surfaceSigmaNote.textContent = sigmaNoteText();
+    syncContourUnitButtons(Boolean(surfaceSigma) && !surfaceSigma.disabled);
   }
 
   function syncSigmaControls(enabled) {
@@ -2345,7 +2439,7 @@
   }
 
   function quantizeSigma(value) {
-    const stepped = Math.round(value * 10) / 10;
+    const stepped = snapToStep(value, contourStep());
     return Math.min(sigmaMax, Math.max(sigmaMin, stepped));
   }
 
@@ -2371,10 +2465,10 @@
   }
 
   function rejectSigmaText() {
-    if (surfaceSigmaValue) surfaceSigmaValue.value = formatSigma(surfaceSigmaLevel);
-    const name = contourIsSigma ? "Sigma" : "Level";
-    const unit = contourIsSigma ? "σ" : "map units";
-    viewerStatus.textContent = `${name} must be between ${formatSigma(sigmaMin)} and ${formatSigma(sigmaMax)} ${unit}.`;
+    if (surfaceSigmaValue) surfaceSigmaValue.value = formatContour(surfaceSigmaLevel);
+    const name = contourIsSigma ? "Sigma" : "Density";
+    const unit = contourIsSigma ? "σ" : "e/Å³";
+    viewerStatus.textContent = `${name} must be between ${formatContour(sigmaMin)} and ${formatContour(sigmaMax)} ${unit}.`;
   }
 
   function commitSigmaText() {
@@ -2384,7 +2478,61 @@
       return;
     }
     commitSigma(parsed, "number");
-    if (surfaceSigmaValue) surfaceSigmaValue.value = formatSigma(surfaceSigmaLevel);
+    if (surfaceSigmaValue) surfaceSigmaValue.value = formatContour(surfaceSigmaLevel);
+  }
+
+  function applySceneContour(scene) {
+    const sigma = sigmaSetup(scene);
+    const sceneIsSigma = !scene || scene.contour_mode !== "absolute";
+    const wantSigma = contourUnitChosen == null ? sceneIsSigma : contourUnitChosen;
+    let min = sigma.min;
+    let max = sigma.max;
+    let level = sigma.sigma;
+    if (wantSigma !== sceneIsSigma && clipScaleReady()) {
+      const convert = wantSigma ? absoluteToSigma : sigmaToAbsolute;
+      min = convert(min);
+      max = convert(max);
+      level = convert(level);
+      contourIsSigma = wantSigma;
+    } else {
+      contourIsSigma = sceneIsSigma;
+    }
+    if (!(min < max)) {
+      const swap = min;
+      min = max;
+      max = swap;
+    }
+    sigmaMin = min;
+    sigmaMax = max;
+    surfaceSigmaLevel = Math.min(sigmaMax, Math.max(sigmaMin, level));
+  }
+
+  function setContourUnit(useSigma) {
+    if (useSigma === contourIsSigma) return;
+    if (!clipScaleReady()) {
+      viewerStatus.textContent = contourIsSigma
+        ? "This map clip has no density scale, so the contour stays in sigma."
+        : "This map clip has no density scale, so the contour stays in absolute units.";
+      return;
+    }
+    const convert = useSigma ? absoluteToSigma : sigmaToAbsolute;
+    let min = convert(sigmaMin);
+    let max = convert(sigmaMax);
+    let level = convert(surfaceSigmaLevel);
+    if (!(min < max)) {
+      const swap = min;
+      min = max;
+      max = swap;
+    }
+    sigmaMin = min;
+    sigmaMax = max;
+    surfaceSigmaLevel = Math.min(max, Math.max(min, level));
+    contourIsSigma = useSigma;
+    contourUnitChosen = useSigma;
+    paintSigmaReadout();
+    viewerStatus.textContent = useSigma
+      ? "Contour level is sigma of this map clip."
+      : "Contour level is absolute density of this map clip, in e/Å³.";
   }
 
   function setColorScale(scale) {
@@ -2476,6 +2624,8 @@
     if (viewerSave) viewerSave.disabled = true;
     if (viewerPymol) viewerPymol.disabled = true;
     if (viewerOrientation) viewerOrientation.disabled = true;
+    clipMean = NaN;
+    clipRms = NaN;
     syncSurfaceControls(false);
     syncSigmaControls(false);
     syncLightControls(false);
@@ -2617,12 +2767,9 @@
       carveRadius = Number(scene.carve) > 0 ? Number(scene.carve) : 0;
       surfaceStyle = scene.surface === "mesh" ? "mesh" : "solid";
       surfaceOpacity = surfaceStyle === "solid" ? 0.55 : 1;
-      const sigma = sigmaSetup(scene);
-      sigmaMin = sigma.min;
-      sigmaMax = sigma.max;
-      surfaceSigmaLevel = sigma.sigma;
+      readClipScale(volume);
+      applySceneContour(scene);
       colorScale = "signed";
-      contourIsSigma = scene.contour_mode !== "absolute";
       applyScriptBonds(structure, scene);
       assignNeighbourNames();
       modelStick = structure.addRepresentation("ball+stick", {
@@ -2891,6 +3038,18 @@
     });
     surfaceSigmaValue.addEventListener("change", () => {
       commitSigmaText();
+    });
+  }
+  if (contourUnitSigma) {
+    contourUnitSigma.addEventListener("click", () => {
+      if (!volumeComponent) return;
+      setContourUnit(true);
+    });
+  }
+  if (contourUnitAbsolute) {
+    contourUnitAbsolute.addEventListener("click", () => {
+      if (!volumeComponent) return;
+      setContourUnit(false);
     });
   }
   if (colorSigned) {

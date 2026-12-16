@@ -33,7 +33,7 @@
     <ol>
       <li>An observed mmCIF is converted to MTZ with <code>cif2mtz</code>. An MTZ entered for the reflections is used as that file. <code>ctruncate</code> turns intensities <code>I, SIGI</code> into amplitudes, and <code>cad</code> copies the <code>FREE</code> flag onto those amplitudes. An MTZ that already contains amplitudes skips <code>ctruncate</code>.</li>
       <li>The REFMAC refinement section starts off, which runs zero cycles and does not move atoms. Turn it on to set the cycle count, <code>REFI BREF</code> (isotropic, anisotropic, mixed, or overall), and <code>REFI TYPE</code> (restrained or unrestrained). Distance, angle, and dihedral restraints each name their atoms by chain, residue, and atom name. Each group is used only when its switch is on, and those restraints replace the CCP4 monomer library for those atoms. A value written on a line replaces the sigma field for that restraint. When the exclude-restraints switch is on, each line names a chain, a residue anywhere in the model, and the atoms left out of every REFMAC restraint. A star means every atom in that residue. Each line is sent as <code>restraint exclude</code> with that atom selection. When the van der Waals switch is on, each row names a pair of atoms and is sent as <code>vdwrestraints exclude between atoms</code>. Harmonic restraints hold the atoms listed in that section at their coordinates. A sigma on an atom line replaces the harmonic sigma for that atom. When the protein harmonic switch is on, every protein atom in every chain is held at its coordinates in the model, except atoms in the main site and the additional site. The sigma is the value in that field. A custom dictionary applies to the whole model and is used only when its switch is on and the cycle count is greater than zero, and the external restraints are read after it. Harmonic restraints are used only when the cycle count is greater than zero.</li>
-      <li><code>fft</code> transforms <code>DELFWT</code> / <code>PHDELWT</code> between the resolution limits above. An optional finer grid resolution asks <code>fft</code> for the sampling of that higher resolution. Reciprocal-space points beyond the coefficients are absent from the MTZ and contribute zero amplitude, so the real-space grid is denser. The map is then padded around the refined model. When the whole-cell grid is too large for <code>fft</code>, that same sum is evaluated on a cube centered on the map center and wide enough for the clip radius. The sigma stays the full-cell value.</li>
+      <li><code>fft</code> transforms <code>DELFWT</code> / <code>PHDELWT</code> between the resolution limits above and the map is padded around the refined model. An optional finer grid, and a whole-cell grid that is too large for <code>fft</code>, skip <code>fft</code>. The same sum is evaluated on a cube centered on the map center and wide enough for the clip radius. Reciprocal-space points beyond the coefficients contribute zero amplitude. The sigma stays the full-cell value.</li>
       <li>Coot clips the site from that difference map. The clip is centered on the site residue, or on a Cartesian point when you set one. PyMOL draws the refined coordinates and the ±nσ surfaces, saves the PNG and the <code>.pml</code> script beside the map, and centers that image on the same point as the clipped map.</li>
     </ol>
     <p>The light coordinates stay out of that calculation. In the interactive viewer, <strong>Light site</strong> draws the same site from that file as ball and stick. Yellow, green, blue, silver, and Name are the color choices. Name colors each atom by its element, the same scheme as the omit model.</p>
@@ -283,9 +283,9 @@
         {% endif %}
         <div id="additional-site-fields" class="panel-fields" hidden>
           <div class="site-row">
-            <label>Chain<input name="alt_site_chain" maxlength="1" autocomplete="off" data-site-field></label>
-            <label>Residue<input name="alt_site_resi" type="number" step="1" autocomplete="off" data-site-field></label>
-            <label>Label<input name="alt_site_label" autocomplete="off" data-site-field></label>
+            <label>Chain<input name="alt_site_chain" value="{{ defaults.alt_site_chain }}" maxlength="1" autocomplete="off" data-site-field></label>
+            <label>Residue<input name="alt_site_resi" type="number" step="1" value="{{ defaults.alt_site_resi }}" autocomplete="off" data-site-field></label>
+            <label>Label<input name="alt_site_label" value="{{ defaults.alt_site_label }}" autocomplete="off" data-site-field></label>
           </div>
           {% if spec.slug in ['refinement', 'reconstruct'] %}
           <label>Map center
@@ -302,7 +302,7 @@
           </div>
           {% endif %}
           <label>Neighbouring residues
-            <textarea name="alt_extra_residues"></textarea>
+            <textarea name="alt_extra_residues">{{ defaults.alt_extra_residues }}</textarea>
             <span class="hint">One per line: <code>chain residue label</code>, for example <code>A 189 GLU189</code>. Drawn as sticks when this site is shown. Leave blank for none.</span>
           </label>
           {% if spec.slug == 'reconstruct' %}
@@ -358,7 +358,7 @@
         <label>Viewer sigma maximum
           <input name="viewer_sigma_max" type="number" step="any" value="{{ defaults.viewer_sigma_max }}" required>
         </label>
-        <p class="hint">The interactive viewer draws one isosurface. Its slider runs between these values, and the number box can set any sigma inside the range. Positive sigma is blue and negative sigma is red. The PNG sigma levels above are only for PyMOL.</p>
+        <p class="hint">The interactive viewer draws one isosurface. Its slider runs between these values, and the number box can set any level inside the range. In the viewer, σ is the sigma of the loaded map clip and e/Å<sup>3</sup> is the absolute density of that clip. Positive density is blue and negative density is red. The PNG sigma levels above are only for PyMOL.</p>
       </div>
       <label>Contour
         <select name="contour_mode">
@@ -713,7 +713,7 @@
         </div>
         <p class="hint">Each button shows that site’s map, residue, and neighbouring residues.</p>
       </div>
-      <p class="hint viewer-help" id="viewer-help">Drag to rotate, scroll to zoom, and right-drag to pan. Add bond and Add distance: click two atoms. Delete: click a stick, or click two atoms to remove the bond and distance between them. Add label: click an atom to show its name, and click it again to remove the label. Distance labels turns the angstrom lengths on the dashed lines on or off. The sigma slider sets the single isosurface, and the number box sets an exact sigma inside the range from the form. Blue / red colors positive density blue and negative density red, darker farther from zero. Temperature colors the low end of the range cold and the high end hot. Solid and Mesh switch the isosurface style. The transparency slider runs from opaque to clear. Save PNG keeps the orientation you are looking at. PyMOL script writes a .pml file in the output directory and downloads a copy. When Current orientation is on, that script uses the rotation, zoom, and pan of the 3D viewer. When Current orientation is off, the script keeps the framing from the calculation.</p>
+      <p class="hint viewer-help" id="viewer-help">Drag to rotate, scroll to zoom, and right-drag to pan. Add bond and Add distance: click two atoms. Delete: click a stick, or click two atoms to remove the bond and distance between them. Add label: click an atom to show its name, and click it again to remove the label. Distance labels turns the angstrom lengths on the dashed lines on or off. The contour slider sets the single isosurface. σ uses the sigma of the loaded map clip, and e/Å³ uses the absolute density of that clip. The number box sets an exact level inside the range. Blue / red colors positive density blue and negative density red, darker farther from zero. Temperature colors the low end of the range cold and the high end hot. Solid and Mesh switch the isosurface style. The transparency slider runs from opaque to clear. Save PNG keeps the orientation you are looking at. PyMOL script writes a .pml file in the output directory and downloads a copy. When Current orientation is on, that script uses the rotation, zoom, and pan of the 3D viewer. When Current orientation is off, the script keeps the framing from the calculation.</p>
       <div class="viewer-edit" id="viewer-edit">
         <button type="button" class="pill" id="edit-bond" aria-pressed="false" disabled>Add bond</button>
         <button type="button" class="pill" id="edit-distance" aria-pressed="false" disabled>Add distance</button>
@@ -761,6 +761,10 @@
           <p id="viewer-voxel-note" class="viewer-voxel-note" hidden></p>
         </div>
         <div class="viewer-sigma" id="viewer-sigma">
+          <div class="viewer-style-group viewer-contour-units" role="group" aria-label="Contour units">
+            <button type="button" class="pill" id="contour-unit-sigma" aria-pressed="true" disabled aria-label="Sigma of this map clip" title="Sigma of this map clip">σ</button>
+            <button type="button" class="pill" id="contour-unit-absolute" aria-pressed="false" disabled aria-label="Absolute density in electrons per cubic angstrom" title="Absolute density of this map clip, in electrons per cubic angstrom">e/Å³</button>
+          </div>
           <div class="viewer-sigma-label" id="surface-sigma-label">Sigma</div>
           <div class="viewer-sigma-readout">
             <label class="viewer-sigma-exact" for="surface-sigma-value">
@@ -856,5 +860,5 @@
 </script>
 <script src="{{ url_for('static', filename='vendor/ngl-2.5.0.js') }}?v=2"></script>
 <script src="{{ url_for('static', filename='js/sigma-color.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/workflow.js') }}?v=52"></script>
+<script src="{{ url_for('static', filename='js/workflow.js') }}?v=53"></script>
 {% endblock %}

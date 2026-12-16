@@ -445,10 +445,12 @@ class MaestroCommandTests(unittest.TestCase):
         self.assertIn("coloratomrgb red=192 green=192 blue=192", text)
         self.assertIn("atom.i_pdb_PDB_serial 12", text)
         self.assertIn("coloratomrgb red=0 green=255 blue=0", text)
-        self.assertIn('visimport entry=2 "step01_omit.map"', text)
+        self.assertIn('visimport entry=2 map_type="Fo-Fc" "step01_omit.map"', text)
         self.assertIn("isovalue=0.25000000", text)
-        self.assertIn("style=mesh", text)
-        self.assertIn('color="white"', text)
+        self.assertIn("invert_for_paired_surface=true", text)
+        self.assertIn('surfacestyle "step01_omit-" entry=2 style=mesh', text)
+        self.assertIn('color="blue"', text)
+        self.assertIn('color="red"', text)
         self.assertIn("bounding_box=false", text)
         self.assertIn('entry_title="final"', text)
         self.assertIn('entrywsincludeonly entry "1"', text)
@@ -613,7 +615,8 @@ class OmitSummaryTests(unittest.TestCase):
             self.assertIn('entry_title="reference"', script)
             self.assertIn('entry_title="omit"', script)
             self.assertIn('entry_title="final"', script)
-            self.assertIn('visimport entry=3 "fofc.map"', script)
+            self.assertIn('visimport entry=3 map_type="Fo-Fc" "fofc.map"', script)
+            self.assertIn('surfacestyle "fofc-" entry=3 style=mesh', script)
             self.assertIn("chain.name A AND res.num 416", script)
             self.assertIn("chain.name A AND res.num 189", script)
             self.assertNotIn("entrygroupcreate", script)
@@ -633,8 +636,9 @@ class OmitSummaryTests(unittest.TestCase):
             self._prepare(folder)
             script = (folder / "summary" / "loadMaestro.cmd").read_text(encoding="utf-8")
             self.assertLess(script.index('entrygroupcreate "Site 0"'), script.index('entrygroupcreate "Site 1"'))
-            self.assertIn('visimport entry=3 "site0_fofc.map"', script)
-            self.assertIn('visimport entry=6 "site1_fofc.map"', script)
+            self.assertIn('visimport entry=3 map_type="Fo-Fc" "site0_fofc.map"', script)
+            self.assertIn('visimport entry=6 map_type="Fo-Fc" "site1_fofc.map"', script)
+            self.assertIn('surfacestyle "site1_fofc-" entry=6 style=mesh', script)
             self.assertIn("chain.name a AND res.num 170", script)
             self.assertIn("chain.name a AND res.num 189", script)
             self.assertIn("# site 0 reference", script)
@@ -656,11 +660,13 @@ class OmitSummaryTests(unittest.TestCase):
 
 class MaestroPayloadTests(unittest.TestCase):
     def test_site_and_the_final_flag_survive_the_schrodinger_payload(self):
+        added = _pdb("site1_step01_refined.pdb")
+        added.structure_path = Path("clip.pdb")
         step = summary.IterationSummary(
             step=1,
             site=1,
             placed=False,
-            added=_pdb("site1_step01_refined.pdb"),
+            added=added,
         )
         payload = summary._maestro_payload(
             Path("loadMaestro.prjzip"),
@@ -676,6 +682,8 @@ class MaestroPayloadTests(unittest.TestCase):
         self.assertEqual(steps[0].site, 1)
         self.assertFalse(steps[0].placed)
         self.assertEqual(steps[0].step, 1)
+        self.assertEqual(steps[0].added.path, Path("site1_step01_refined.pdb"))
+        self.assertEqual(steps[0].added.structure_path, Path("clip.pdb"))
 
 
 if __name__ == "__main__":
