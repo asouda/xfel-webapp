@@ -27,6 +27,7 @@
   --error-bg: rgba(120, 20, 30, 0.35);
   --error-border: rgba(255, 120, 120, 0.35);
   --accent: #fff;
+  --plot-free: #e0a15a;
   --swatch-border: rgba(255, 255, 255, 0.45);
   --scale-border: rgba(255, 255, 255, 0.28);
   color-scheme: dark;
@@ -59,6 +60,7 @@ html[data-theme="light"] {
   --error-bg: rgba(255, 226, 226, 0.95);
   --error-border: rgba(180, 40, 50, 0.35);
   --accent: #1d4fbf;
+  --plot-free: #9a5b00;
   --swatch-border: rgba(22, 25, 31, 0.28);
   --scale-border: rgba(22, 25, 31, 0.22);
   color-scheme: light;
@@ -561,6 +563,56 @@ label.viewer-sigma-exact { flex-direction: row; align-items: center; gap: 4px; c
 }
 .viewer-status { min-height: 1.55em; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
 .viewer-status:empty { display: none; }
+.refinement-summary { margin-top: 18px; }
+.refinement-summary h3 { margin: 0 0 10px; font-size: 18px; }
+.refinement-summary .hint { margin: 0 0 14px; }
+.refinement-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 28px;
+  margin: 0 0 12px;
+}
+.refinement-stats div {
+  display: grid;
+  grid-template-columns: 148px 1fr;
+  gap: 8px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.refinement-stats dt { color: var(--faint); }
+.refinement-stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+.refinement-plot h4 { margin: 4px 0 8px; font-size: 15px; font-weight: 600; }
+.refinement-plot svg { width: 100%; height: auto; display: block; overflow: visible; }
+.refinement-plot text { font-family: var(--font); font-size: 12px; fill: var(--muted); }
+.refinement-plot .grid { stroke: var(--line); stroke-width: 1; }
+.refinement-plot .axis { stroke: var(--faint); stroke-width: 1; fill: none; }
+.refinement-plot h4 { margin-top: 18px; }
+.refinement-plot .hint { margin: 4px 0 0; }
+.refinement-plot .r-factor,
+.refinement-plot .shift-average { fill: none; stroke: var(--blue); stroke-width: 2; }
+.refinement-plot .shift-average { stroke-dasharray: 1.5 4; }
+.refinement-plot .r-free,
+.refinement-plot .shift-rms { fill: none; stroke: var(--plot-free); stroke-width: 2; stroke-dasharray: 5 4; }
+.refinement-plot .shift-maximum { fill: none; stroke: var(--bad); stroke-width: 2; }
+.refinement-plot .dot-r,
+.refinement-plot .dot-shift-average { fill: var(--blue); }
+.refinement-plot .dot-free,
+.refinement-plot .dot-shift-rms { fill: var(--plot-free); }
+.refinement-plot .dot-shift-maximum { fill: var(--bad); }
+.refinement-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.refinement-legend i {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 2px solid var(--blue);
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.refinement-legend i.r-free,
+.refinement-legend i.shift-rms { border-top-color: var(--plot-free); border-top-style: dashed; }
+.refinement-legend i.shift-average { border-top-style: dotted; }
+.refinement-legend i.shift-maximum { border-top-color: var(--bad); border-top-style: solid; }
 .static-figure { margin-top: 14px; color: var(--muted); font-size: 13px; }
 .static-figure summary { cursor: pointer; }
 .static-figure img { margin-top: 10px; }
@@ -604,7 +656,7 @@ tbody tr:hover { background: var(--hover); }
   .nav { padding: 16px 18px; }
   main, .site-footer { padding-left: 18px; padding-right: 18px; }
   .actions { flex-direction: column; align-items: stretch; }
-  .files div { grid-template-columns: 1fr; }
+  .files div, .refinement-stats, .refinement-stats div { grid-template-columns: 1fr; }
   .viewer-style, .viewer-stage { --viewer-side: 156px; }
   .viewer-stage { height: 520px; min-height: 520px; }
   .map-center-xyz, .viewer-range, .site-row,

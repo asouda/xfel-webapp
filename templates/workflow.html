@@ -35,6 +35,7 @@
       <li>The REFMAC refinement section starts off, which runs zero cycles and does not move atoms. Turn it on to set the cycle count, <code>REFI BREF</code> (isotropic, anisotropic, mixed, or overall), and <code>REFI TYPE</code> (restrained or unrestrained). Distance, angle, and dihedral restraints each name their atoms by chain, residue, and atom name. Each group is used only when its switch is on, and those restraints replace the CCP4 monomer library for those atoms. A value written on a line replaces the sigma field for that restraint. When the exclude-restraints switch is on, each line names a chain, a residue anywhere in the model, and the atoms left out of every REFMAC restraint. A star means every atom in that residue. Each line is sent as <code>restraint exclude</code> with that atom selection. When the van der Waals switch is on, each row names a pair of atoms and is sent as <code>vdwrestraints exclude between atoms</code>. Harmonic restraints hold the atoms listed in that section at their coordinates. A sigma on an atom line replaces the harmonic sigma for that atom. When the protein harmonic switch is on, every protein atom in every chain is held at its coordinates in the model, except atoms in the main site and the additional site. The sigma is the value in that field. A custom dictionary applies to the whole model and is used only when its switch is on and the cycle count is greater than zero, and the external restraints are read after it. Harmonic restraints are used only when the cycle count is greater than zero.</li>
       <li><code>fft</code> transforms <code>DELFWT</code> / <code>PHDELWT</code> between the resolution limits above and the map is padded around the refined model. An optional finer grid, and a whole-cell grid that is too large for <code>fft</code>, skip <code>fft</code>. The same sum is evaluated on a cube centered on the map center and wide enough for the clip radius. Reciprocal-space points beyond the coefficients contribute zero amplitude. The sigma stays the full-cell value.</li>
       <li>Coot clips the site from that difference map. The clip is centered on the site residue, or on a Cartesian point when you set one. PyMOL draws the refined coordinates and the ±nσ surfaces, saves the PNG and the <code>.pml</code> script beside the map, and centers that image on the same point as the clipped map.</li>
+      <li>When the cycle count is greater than zero, the page under the 3D viewer reports that count, the initial and final R factor and free R factor from the REFMAC log, and the coordinate RMSD between the initial omit model and the refined model. It plots R factor against refinement cycle. Cycle 0 on that plot is the model before refinement. Free R factor is drawn as a second line when the log recorded a free set. A second plot shows the average, maximum, and RMS positional shift REFMAC reports at each cycle.</li>
     </ol>
     <p>The light coordinates stay out of that calculation. In the interactive viewer, <strong>Light site</strong> draws the same site from that file as ball and stick. Yellow, green, blue, silver, and Name are the color choices. Name colors each atom by its element, the same scheme as the omit model.</p>
     </div>
@@ -789,6 +790,14 @@
         </div>
       </div>
       <p id="viewer-status" class="viewer-status" aria-live="polite"></p>
+      {% if spec.slug == 'refinement' %}
+      <section id="refinement-summary" class="refinement-summary" hidden>
+        <h3>Refinement</h3>
+        <dl id="refinement-stats" class="refinement-stats"></dl>
+        <p class="hint">Cycle 0 is the omit model before any refinement cycle. The coordinate RMSD is the root-mean-square distance of atoms that share a chain, residue, atom name, and altloc. The models stay in the model frame. The shift plot reads the average, maximum, and RMS positional shift from each cycle in the REFMAC log.</p>
+        <div id="refinement-plot" class="refinement-plot" hidden></div>
+      </section>
+      {% endif %}
       <figcaption id="caption"></figcaption>
       <details class="static-figure">
         <summary>Show saved PNG</summary>
@@ -860,5 +869,5 @@
 </script>
 <script src="{{ url_for('static', filename='vendor/ngl-2.5.0.js') }}?v=2"></script>
 <script src="{{ url_for('static', filename='js/sigma-color.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/workflow.js') }}?v=53"></script>
+<script src="{{ url_for('static', filename='js/workflow.js') }}?v=56"></script>
 {% endblock %}

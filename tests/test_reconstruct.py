@@ -13,7 +13,7 @@ import gemmi
 import numpy as np
 
 from xfel_web.ccp4 import Ccp4Session, reasonable_bond_commands, reasonable_bond_specs
-from xfel_web.pipelines import _viewer_scene
+from xfel_web.pipelines import _omit_model_refinement, _viewer_scene
 from xfel_web.restraints import (
     external_harmonic_keywords,
     protein_harmonic_lines,
@@ -34,7 +34,10 @@ from xfel_web.reconstruction import (
     remove_atom_identity,
     locate_peak,
     missing_atoms,
+    coordinate_rmsd,
+    omit_refinement_summary,
     read_pdb_atoms,
+    read_refmac_refinement,
     read_refmac_rfactors,
     run_reconstruct,
     write_cross_sections,
@@ -2134,6 +2137,287 @@ class RefmacRfactorTests(unittest.TestCase):
 
     def test_a_missing_log_has_no_r_factors(self):
         self.assertEqual(read_refmac_rfactors(Path("/no/such/refmac.log")), (None, None))
+        self.assertIsNone(read_refmac_refinement(Path("/no/such/refmac.log")))
+
+    def test_each_cycle_is_kept_and_a_later_table_is_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "refmac.log"
+            log.write_text(
+                "$TABLE: Rfactor analysis, stats vs cycle :\n"
+                "$GRAPHS: Rfactor analysis, stats vs cycle :A:1,2,3:\n"
+                ":Rfactor:0|0.5:\n"
+                "$$ Ncyc Rfact Rfree $$\n"
+                "$$ 0 0.3000 0.3300 $$\n"
+                " 2 0.2500 0.2800\n"
+                "$$\n"
+                "$TABLE: Rms deviations from ideal values vs cycle :\n"
+                "$$ Ncyc rmsBOND zBOND $$\n"
+                " 1 0.0200 1.1000\n"
+                "$$\n"
+                "$TEXT:Result: $$ Final results $$\n"
+                " Initial Final\n"
+                " R factor 0.3000 0.2500\n"
+                " R free 0.3300 0.2800\n"
+                " $$\n",
+                encoding="utf-8",
+            )
+            parsed = read_refmac_refinement(log)
+        self.assertEqual([row["cycle"] for row in parsed["series"]], [0, 2])
+        self.assertAlmostEqual(parsed["r_initial"], 0.3000)
+        self.assertAlmostEqual(parsed["r_final"], 0.2500)
+        self.assertAlmostEqual(parsed["rfree_initial"], 0.3300)
+        self.assertAlmostEqual(parsed["rfree_final"], 0.2800)
+        self.assertEqual(parsed["cycles"], 2)
+        self.assertAlmostEqual(parsed["series"][0]["r_factor"], 0.3000)
+        self.assertAlmostEqual(parsed["series"][1]["r_free"], 0.2800)
+
+    def test_a_log_without_a_free_set_leaves_free_r_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "refmac.log"
+            log.write_text(
+                "Rfactor analysis, stats vs cycle :\n"
+                "$$ Ncyc Rfact $$\n"
+                " 0 0.4065\n"
+                " 3 0.3615\n"
+                "$$\n",
+                encoding="utf-8",
+            )
+            parsed = read_refmac_refinement(log)
+        self.assertEqual(parsed["cycles"], 3)
+        self.assertAlmostEqual(parsed["r_initial"], 0.4065)
+        self.assertAlmostEqual(parsed["r_final"], 0.3615)
+        self.assertIsNone(parsed["rfree_initial"])
+        self.assertIsNone(parsed["rfree_final"])
+        self.assertIsNone(parsed["series"][1]["r_free"])
+
+
+class CoordinateRmsdTests(unittest.TestCase):
+    def test_matching_atoms_are_compared_without_superposition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial = root / "initial.pdb"
+            final = root / "final.pdb"
+            initial.write_text(
+                _pdb_line(1, "MN1", 0, 0, 0, "MN") + "\n"
+                + _pdb_line(2, "O5", 1, 0, 0, "O") + "\n"
+                + "END\n"
+            )
+            final.write_text(
+                _pdb_line(1, "MN1", 3, 4, 0, "MN") + "\n"
+                + _pdb_line(2, "O5", 1, 0, 0, "O") + "\n"
+                + _pdb_line(3, "CA1", 9, 9, 9, "CA") + "\n"
+                + "END\n"
+            )
+            rmsd, count = coordinate_rmsd(initial, final)
+        self.assertEqual(count, 2)
+        self.assertAlmostEqual(rmsd, math.sqrt(25 / 2))
+
+    def test_a_different_altloc_is_not_the_same_atom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial = root / "initial.pdb"
+            final = root / "final.pdb"
+            initial.write_text(_pdb_line(1, "MN1", 0, 0, 0, "MN", alt=" ") + "\nEND\n")
+            final.write_text(_pdb_line(1, "MN1", 1, 0, 0, "MN", alt="A") + "\nEND\n")
+            rmsd, count = coordinate_rmsd(initial, final)
+        self.assertIsNone(rmsd)
+        self.assertEqual(count, 0)
+
+    def test_an_mmcif_omit_model_matches_the_refined_pdb(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial = root / "omit.cif"
+            final = root / "refined.pdb"
+            initial.write_text(
+                "data_x\n"
+                "loop_\n"
+                "_atom_site.group_PDB\n"
+                "_atom_site.id\n"
+                "_atom_site.type_symbol\n"
+                "_atom_site.label_atom_id\n"
+                "_atom_site.label_alt_id\n"
+                "_atom_site.label_comp_id\n"
+                "_atom_site.label_asym_id\n"
+                "_atom_site.label_seq_id\n"
+                "_atom_site.auth_asym_id\n"
+                "_atom_site.auth_seq_id\n"
+                "_atom_site.Cartn_x\n"
+                "_atom_site.Cartn_y\n"
+                "_atom_site.Cartn_z\n"
+                "_atom_site.occupancy\n"
+                "HETATM 1 MN MN1 . OEX A . A 416 0.000 0.000 0.000 1.00\n"
+            )
+            final.write_text(_pdb_line(1, "MN1", 0, 3, 4, "MN") + "\nEND\n")
+            rmsd, count = coordinate_rmsd(initial, final)
+        self.assertEqual(count, 1)
+        self.assertAlmostEqual(rmsd, 5.0)
+
+
+class OmitRefinementSummaryTests(unittest.TestCase):
+    def _pair(self, root: Path):
+        initial = root / "initial.pdb"
+        final = root / "final.pdb"
+        initial.write_text(_pdb_line(1, "MN1", 0, 0, 0, "MN") + "\nEND\n")
+        final.write_text(_pdb_line(1, "MN1", 0, 0, 0.3, "MN") + "\nEND\n")
+        log = root / "model_vs_data_refmac4.log"
+        log.write_text(
+            "Rfactor analysis, stats vs cycle :\n"
+            "$$ Ncyc Rfact Rfree $$\n"
+            " 0 0.2102 0.2508\n"
+            " 4 0.1631 0.2185\n"
+            "$$\n",
+            encoding="utf-8",
+        )
+        return initial, final, log
+
+    def test_zero_cycles_have_no_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial, final, log = self._pair(root)
+            self.assertIsNone(omit_refinement_summary(0, log, initial, final))
+
+    def test_the_summary_uses_the_log_and_the_coordinate_shift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial, final, log = self._pair(root)
+            summary = omit_refinement_summary(4, log, initial, final)
+        self.assertEqual(summary["cycles"], 4)
+        self.assertAlmostEqual(summary["r_initial"], 0.2102)
+        self.assertAlmostEqual(summary["r_final"], 0.1631)
+        self.assertAlmostEqual(summary["rfree_initial"], 0.2508)
+        self.assertAlmostEqual(summary["rfree_final"], 0.2185)
+        self.assertAlmostEqual(summary["rmsd"], 0.3)
+        self.assertEqual(summary["rmsd_atoms"], 1)
+        self.assertEqual([row["cycle"] for row in summary["series"]], [0, 4])
+        self.assertEqual(summary["shifts"], [])
+
+    def test_positional_shifts_follow_each_cycle_and_keep_the_accepted_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "refmac.log"
+            log.write_text(
+                "     CGMAT cycle number =        1\n"
+                " average, maximum and rms of positional shifts"
+                "    1.00000000E-03   0.900000000       9.00000000E-03\n"
+                " average, maximum and rms of positional shifts"
+                "    5.48225808E-06   1.55986476       6.55297516E-03\n"
+                "     CGMAT cycle number =        2\n"
+                " average, maximum and rms of positional shifts"
+                "   -1.22520009E-06  0.151945159       2.09373562E-03\n",
+                encoding="utf-8",
+            )
+            parsed = read_refmac_refinement(log)
+        self.assertEqual([row["cycle"] for row in parsed["shifts"]], [1, 2])
+        self.assertAlmostEqual(parsed["shifts"][0]["average"], 5.48225808e-06)
+        self.assertAlmostEqual(parsed["shifts"][0]["maximum"], 1.55986476)
+        self.assertAlmostEqual(parsed["shifts"][0]["rms"], 6.55297516e-03)
+        self.assertAlmostEqual(parsed["shifts"][1]["average"], -1.22520009e-06)
+        self.assertAlmostEqual(parsed["shifts"][1]["maximum"], 0.151945159)
+        self.assertAlmostEqual(parsed["shifts"][1]["rms"], 2.09373562e-03)
+
+    def test_shift_lines_without_cycle_numbers_are_numbered_from_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "refmac.log"
+            log.write_text(
+                "average, maximum and rms of positional shifts 0.1 0.4 0.2\n"
+                "average, maximum and rms of positional shifts 0.05 0.2 0.1\n",
+                encoding="utf-8",
+            )
+            parsed = read_refmac_refinement(log)
+        self.assertEqual(
+            [(row["cycle"], row["average"], row["maximum"], row["rms"]) for row in parsed["shifts"]],
+            [(1, 0.1, 0.4, 0.2), (2, 0.05, 0.2, 0.1)],
+        )
+
+    def test_a_reconstruction_iteration_does_not_build_the_omit_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial, final, log = self._pair(root)
+            notes = []
+            summary = _omit_model_refinement(
+                {
+                    "refmac_ncyc": 4,
+                    "n_atoms": 2,
+                    "dark_id": "model",
+                    "light_id": "data",
+                },
+                root,
+                initial,
+                final,
+                notes.append,
+            )
+        self.assertIsNone(summary)
+        self.assertEqual(notes, [])
+
+    def test_the_omit_page_reports_the_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial, final, log = self._pair(root)
+            notes = []
+            summary = _omit_model_refinement(
+                {"refmac_ncyc": 4, "dark_id": "model", "light_id": "data"},
+                root,
+                initial,
+                final,
+                notes.append,
+            )
+        self.assertEqual(summary["cycles"], 4)
+        self.assertTrue(any(line.startswith("Refinement cycles:") for line in notes))
+        self.assertTrue(any("0.2102" in line and "0.1631" in line for line in notes))
+        self.assertTrue(any(line.startswith("Coordinate RMSD") for line in notes))
+
+    def test_the_omit_page_keeps_a_place_for_the_summary_under_the_viewer(self):
+        import importlib.util
+
+        module_path = Path(__file__).resolve().parents[1] / "xfel-app.py"
+        spec = importlib.util.spec_from_file_location("xfel_app_refinement_summary", module_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        client = module.app.test_client()
+        page = client.get("/workflow/refinement")
+        html = page.get_data(as_text=True)
+        self.assertIn('id="refinement-summary"', html)
+        self.assertIn("root-mean-square distance", html)
+        viewer = html.find('id="viewer"')
+        summary = html.find('id="refinement-summary"')
+        self.assertGreater(viewer, 0)
+        self.assertGreater(summary, viewer)
+        self.assertNotIn('id="refinement-summary"', client.get("/workflow/reconstruct").get_data(as_text=True))
+        job_id = "e" * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            module._JOBS[job_id] = {
+                "id": job_id,
+                "status": "succeeded",
+                "workflow": "refinement",
+                "created": 0,
+                "log_path": str(root / "log.txt"),
+                "result": {
+                    "caption": "done",
+                    "output_dir": str(root),
+                    "final_map": str(root / "map.ccp4"),
+                    "fragment": str(root / "fragment.ccp4"),
+                    "pymol_script": str(root / "scene.pml"),
+                    "figure": str(root / "figure.png"),
+                    "files": [],
+                    "refinement": {
+                        "cycles": 4,
+                        "r_initial": 0.21,
+                        "r_final": 0.16,
+                        "rfree_initial": 0.25,
+                        "rfree_final": 0.22,
+                        "rmsd": 0.3,
+                        "rmsd_atoms": 1,
+                        "series": [{"cycle": 0, "r_factor": 0.21, "r_free": 0.25}],
+                    },
+                },
+            }
+            try:
+                payload = client.get(f"/api/jobs/{job_id}").get_json()
+            finally:
+                module._JOBS.pop(job_id, None)
+                module._job_path(job_id).unlink(missing_ok=True)
+        self.assertEqual(payload["result"]["refinement"]["cycles"], 4)
+        self.assertAlmostEqual(payload["result"]["refinement"]["rmsd"], 0.3)
 
 
 class PymolScriptTests(unittest.TestCase):

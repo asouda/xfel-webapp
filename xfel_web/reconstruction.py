@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import gemmi
+
 from xfel_web.ccp4 import _element_symbol
 from xfel_web.interrupt import check as check_stopped
 from xfel_web.peaks import DensityMap, choose_peak, spline_maximum_index
@@ -936,13 +938,217 @@ def _refmac_log(directory: Path, cfg: dict) -> Path:
 
 _FINAL_BLOCK = re.compile(r"Final results\s*\$\$(.*?)\n\s*\$\$", re.DOTALL)
 _STAT_LINE = re.compile(
-    r"^\s*(R factor|R free)\s+([+-]?\d+(?:\.\d+)?)(?:\s+([+-]?\d+(?:\.\d+)?))?\s*$",
+    r"^[ \t]*(R factor|R free)[ \t]+([+-]?\d+(?:\.\d+)?)(?:[ \t]+([+-]?\d+(?:\.\d+)?))?[ \t]*$",
     re.MULTILINE,
 )
-_CYCLE_ROW = re.compile(
-    r"^\s*\d+\s+([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\b",
+# Spaces stay on one line. A missing free-R column must not consume the next cycle.
+_CYCLE_POINT = re.compile(
+    r"^[ \t]*(?:\$\$)?[ \t]*(\d+)[ \t]+([+-]?\d+(?:\.\d+)?)(?:[ \t]+([+-]?\d+(?:\.\d+)?))?",
     re.MULTILINE,
 )
+_RFACTOR_TABLE = "Rfactor analysis, stats vs cycle"
+_NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+# CGMAT prints the cycle number, then the accepted positional shift for that cycle.
+# A gamma retry can print the shift line again before the next cycle starts.
+_SHIFT_EVENT = re.compile(
+    rf"CGMAT cycle number\s*=\s*(\d+)"
+    rf"|average,\s+maximum and rms of positional shifts\s+({_NUMBER})\s+({_NUMBER})\s+({_NUMBER})"
+)
+
+
+def _site_label(text) -> str:
+    """Blank PDB and mmCIF placeholders become an empty label."""
+    cleaned = str(text).replace("\x00", "").strip()
+    if cleaned in {".", "?"}:
+        return ""
+    return cleaned
+
+
+def _model_positions(path: Path) -> dict[tuple, list[tuple[float, float, float]]]:
+    """Coordinates of the first model, keyed by chain, residue, name, and altloc."""
+    structure = gemmi.read_structure(str(path))
+    positions: dict[tuple, list[tuple[float, float, float]]] = {}
+    if len(structure) == 0:
+        return positions
+    for chain in structure[0]:
+        chain_name = _site_label(chain.name)
+        for residue in chain:
+            icode = _site_label(residue.seqid.icode)
+            residue_number = int(residue.seqid.num)
+            for atom in residue:
+                key = (
+                    chain_name,
+                    residue_number,
+                    icode,
+                    _site_label(atom.name),
+                    _site_label(atom.altloc),
+                )
+                point = (float(atom.pos.x), float(atom.pos.y), float(atom.pos.z))
+                positions.setdefault(key, []).append(point)
+    return positions
+
+
+def coordinate_rmsd(initial: Path, final: Path) -> tuple[float | None, int]:
+    """Unsuperposed RMSD of atoms present in both models.
+
+    Atoms match on chain, residue number, insertion code, atom name, and
+    altloc. The coordinates stay in the model frame, so a shift from
+    refinement is included. A pair of files with no shared atom, or a file
+    that cannot be read, returns ``(None, 0)``.
+    """
+    initial = Path(initial)
+    final = Path(final)
+    if not initial.is_file() or not final.is_file():
+        return None, 0
+    try:
+        left = _model_positions(initial)
+        right = _model_positions(final)
+    except (OSError, RuntimeError, ValueError):
+        return None, 0
+    total = 0.0
+    count = 0
+    for key, starts in left.items():
+        ends = right.get(key)
+        if not ends:
+            continue
+        for start, end in zip(starts, ends):
+            total += math.dist(start, end) ** 2
+            count += 1
+    if count == 0:
+        return None, 0
+    return math.sqrt(total / count), count
+
+
+def _cycle_points(section: str) -> list[dict]:
+    """Rows of a REFMAC cycle table. The third number, when present, is R-free."""
+    points = []
+    seen: set[int] = set()
+    for cycle, r_factor, r_free in _CYCLE_POINT.findall(section):
+        number = int(cycle)
+        if number in seen:
+            continue
+        seen.add(number)
+        points.append(
+            {
+                "cycle": number,
+                "r_factor": float(r_factor),
+                "r_free": float(r_free) if r_free else None,
+            }
+        )
+    points.sort(key=lambda row: row["cycle"])
+    return points
+
+
+def _rfactor_section(text: str) -> str:
+    """The R-factor-versus-cycle table, without a later geometry table."""
+    start = text.rfind(_RFACTOR_TABLE)
+    if start < 0:
+        return ""
+    rest = text[start + len(_RFACTOR_TABLE):]
+    newline = rest.find("\n")
+    if newline < 0:
+        return ""
+    body = rest[newline + 1:]
+    cut = len(body)
+    for token in ("\n$TABLE", "\n$TEXT"):
+        pos = body.find(token)
+        if 0 <= pos < cut:
+            cut = pos
+    return body[:cut]
+
+
+def _final_r_pairs(text: str) -> dict[str, tuple[float | None, float]]:
+    """Initial and final values from the ``Final results`` block.
+
+    Two numbers are the initial and final columns. One number is the final
+    value, and the initial value stays unset so the cycle table can supply it.
+    """
+    block = _FINAL_BLOCK.search(text)
+    if not block:
+        return {}
+    found: dict[str, tuple[float | None, float]] = {}
+    for kind, first, second in _STAT_LINE.findall(block.group(1)):
+        if second:
+            found[kind] = (float(first), float(second))
+        else:
+            found[kind] = (None, float(first))
+    return found
+
+
+def _positional_shifts(text: str) -> list[dict]:
+    """Average, maximum, and RMS positional shift at each CGMAT cycle.
+
+    The three numbers are those on the REFMAC line ``average, maximum and
+    rms of positional shifts``, in that order, in Å. A cycle that prints the
+    line more than once keeps the last value, which is the accepted step.
+    A log with the shift lines but no cycle numbers numbers them from 1.
+    """
+    by_cycle: dict[int, dict] = {}
+    current = None
+    unnumbered: list[dict] = []
+    for match in _SHIFT_EVENT.finditer(text):
+        if match.group(1):
+            current = int(match.group(1))
+            continue
+        point = {
+            "average": float(match.group(2)),
+            "maximum": float(match.group(3)),
+            "rms": float(match.group(4)),
+        }
+        if current is None:
+            unnumbered.append(point)
+            continue
+        point["cycle"] = current
+        by_cycle[current] = point
+    if by_cycle:
+        return [by_cycle[cycle] for cycle in sorted(by_cycle)]
+    for index, point in enumerate(unnumbered, start=1):
+        point["cycle"] = index
+    return unnumbered
+
+
+def read_refmac_refinement(log_path: Path) -> dict | None:
+    """R factors and positional shifts for each refinement cycle.
+
+    ``cycles`` is the last cycle number. Cycle 0 is the model before
+    refinement, so that number is the count of refinement cycles. The Final
+    results block supplies the R-factor endpoints when it has them. Otherwise
+    the first and last rows of the cycle table are used. ``shifts`` holds the
+    average, maximum, and RMS positional shift at each cycle. A missing log,
+    or a log with neither R factors nor shifts, returns None.
+    """
+    if not log_path.is_file():
+        return None
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    series = _cycle_points(_rfactor_section(text))
+    pairs = _final_r_pairs(text)
+    shifts = _positional_shifts(text)
+    if not series:
+        block = _FINAL_BLOCK.search(text)
+        if block:
+            series = _cycle_points(block.group(1))
+    r_initial, r_final = pairs.get("R factor", (None, None))
+    free_initial, free_final = pairs.get("R free", (None, None))
+    if series:
+        if r_initial is None:
+            r_initial = series[0]["r_factor"]
+        if r_final is None:
+            r_final = series[-1]["r_factor"]
+        if free_initial is None:
+            free_initial = series[0]["r_free"]
+        if free_final is None:
+            free_final = series[-1]["r_free"]
+    if r_final is None and not series and not shifts:
+        return None
+    return {
+        "cycles": series[-1]["cycle"] if series else None,
+        "r_initial": r_initial,
+        "r_final": r_final,
+        "rfree_initial": free_initial,
+        "rfree_final": free_final,
+        "series": series,
+        "shifts": shifts,
+    }
 
 
 def read_refmac_rfactors(log_path: Path) -> tuple[float | None, float | None]:
@@ -952,26 +1158,42 @@ def read_refmac_rfactors(log_path: Path) -> tuple[float | None, float | None]:
     block is absent, the last row of the cycle table is used. A missing log
     or an unrecognised log returns ``(None, None)``.
     """
-    if not log_path.is_file():
+    parsed = read_refmac_refinement(log_path)
+    if not parsed:
         return None, None
-    text = log_path.read_text(encoding="utf-8", errors="replace")
-    block = _FINAL_BLOCK.search(text)
-    if block:
-        found: dict[str, float] = {}
-        for kind, first, second in _STAT_LINE.findall(block.group(1)):
-            found[kind] = float(second if second else first)
-        if "R factor" in found:
-            return found.get("R factor"), found.get("R free")
-    start = text.find("Rfactor analysis, stats vs cycle")
-    if start < 0:
-        return None, None
-    end = text.find("Final results", start)
-    section = text[start:] if end < 0 else text[start:end]
-    rows = _CYCLE_ROW.findall(section)
-    if not rows:
-        return None, None
-    r_factor, r_free = rows[-1]
-    return float(r_factor), float(r_free)
+    return parsed.get("r_final"), parsed.get("rfree_final")
+
+
+def omit_refinement_summary(
+    ncyc: int,
+    log_path: Path,
+    initial_pdb: Path,
+    final_pdb: Path,
+) -> dict | None:
+    """Statistics for an omit-model refinement with a positive cycle count.
+
+    Zero cycles return None, because REFMAC did not move the atoms. R factors
+    come from the refmac5 log. The RMSD is the coordinate RMSD between the
+    initial omit model and the refined model.
+    """
+    ncyc = int(ncyc)
+    if ncyc <= 0:
+        return None
+    parsed = read_refmac_refinement(log_path) or {}
+    rmsd, n_atoms = coordinate_rmsd(initial_pdb, final_pdb)
+    logged = parsed.get("cycles")
+    cycles = int(logged) if isinstance(logged, int) and logged > 0 else ncyc
+    return {
+        "cycles": cycles,
+        "r_initial": parsed.get("r_initial"),
+        "r_final": parsed.get("r_final"),
+        "rfree_initial": parsed.get("rfree_initial"),
+        "rfree_final": parsed.get("rfree_final"),
+        "rmsd": rmsd,
+        "rmsd_atoms": n_atoms,
+        "series": list(parsed.get("series") or []),
+        "shifts": list(parsed.get("shifts") or []),
+    }
 
 
 def _publish_steps(steps: list[dict], report_row) -> None:

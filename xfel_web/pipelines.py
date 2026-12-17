@@ -1173,6 +1173,7 @@ def run_refinement(cfg: dict, emit) -> dict:
         f"contoured at {sigma_txt} σ. Positive density is in the data and missing from the omit model."
         f"{grid_sentence}"
     )
+    refinement = _omit_model_refinement(cfg, out, files["dark_pdb"], refined_pdb, session.emit)
     return _result(
         caption,
         png_path,
@@ -1191,6 +1192,7 @@ def run_refinement(cfg: dict, emit) -> dict:
             light_pdb=files["light_pdb"],
             additional_fragment=additional_fragment,
         ),
+        refinement=refinement,
     )
 
 
@@ -1458,6 +1460,55 @@ def _viewer_scene(
     return scene
 
 
+def _format_r_pair(initial, final) -> str:
+    """Initial and final R factors for the calculation log."""
+    if initial is None and final is None:
+        return "not found in the REFMAC log"
+    if initial is None:
+        return f"final {final:.4f}"
+    if final is None:
+        return f"initial {initial:.4f}"
+    return f"initial {initial:.4f}, final {final:.4f}"
+
+
+def _report_refinement_summary(emit, summary: dict) -> None:
+    """Write the omit-model refinement statistics into the calculation log."""
+    emit(f"Refinement cycles: {summary['cycles']}")
+    emit("R factor: " + _format_r_pair(summary.get("r_initial"), summary.get("r_final")))
+    emit("Free R factor: " + _format_r_pair(summary.get("rfree_initial"), summary.get("rfree_final")))
+    rmsd = summary.get("rmsd")
+    if rmsd is None:
+        emit("Coordinate RMSD between the initial and final models: not available")
+        return
+    atoms = int(summary.get("rmsd_atoms") or 0)
+    emit(
+        "Coordinate RMSD between the initial and final models: "
+        f"{rmsd:.3f} Å ({atoms} atoms)"
+    )
+
+
+def _omit_model_refinement(cfg, output_dir, initial_pdb, final_pdb, emit):
+    """Refinement statistics for the omit-model page.
+
+    A reconstruction calls the same map calculation once per iteration and
+    already lists each R factor in its step table. That config carries
+    ``n_atoms``, and this summary is left off there.
+    """
+    if int(cfg.get("refmac_ncyc") or 0) <= 0 or "n_atoms" in cfg:
+        return None
+    from xfel_web.reconstruction import omit_refinement_summary
+
+    summary = omit_refinement_summary(
+        int(cfg["refmac_ncyc"]),
+        Path(output_dir) / f"{cfg['dark_id']}_vs_{cfg['light_id']}_refmac{int(cfg['refmac_ncyc'])}.log",
+        initial_pdb,
+        final_pdb,
+    )
+    if summary:
+        _report_refinement_summary(emit, summary)
+    return summary
+
+
 def _result(
     caption,
     png_path,
@@ -1468,6 +1519,7 @@ def _result(
     extra=None,
     viewer=None,
     additional_fragment: Path | None = None,
+    refinement=None,
 ) -> dict:
     named = [
         ("Figure", png_path),
@@ -1488,7 +1540,7 @@ def _result(
     (output_dir / "webapp_manifest.json").write_text(
         __import__("json").dumps(manifest, indent=2) + "\n"
     )
-    return {
+    payload = {
         "caption": caption,
         "figure": str(png_path),
         "final_map": str(extended_map),
@@ -1499,6 +1551,9 @@ def _result(
         "viewer": viewer,
         "additional_fragment": str(additional_fragment) if additional_fragment else None,
     }
+    if refinement:
+        payload["refinement"] = refinement
+    return payload
 
 
 def run_reconstruct(cfg: dict, emit, pause=None, report_step=None, report_row=None) -> dict:

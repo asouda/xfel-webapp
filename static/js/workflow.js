@@ -1013,6 +1013,375 @@
     box.hidden = false;
   }
 
+  function formatStat(value, digits) {
+    return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : null;
+  }
+
+  function formatRPair(initial, final) {
+    const left = formatStat(initial, 4);
+    const right = formatStat(final, 4);
+    if (left && right) return `initial ${left}, final ${right}`;
+    if (right) return `final ${right}`;
+    if (left) return `initial ${left}`;
+    return "—";
+  }
+
+  function formatRmsd(summary) {
+    const rmsd = summary.rmsd;
+    if (typeof rmsd !== "number" || !Number.isFinite(rmsd)) return "—";
+    const digits = rmsd < 0.01 ? 4 : 3;
+    const atoms = Number(summary.rmsd_atoms);
+    const count = Number.isInteger(atoms) && atoms > 0
+      ? ` (${atoms.toLocaleString("en-US")} atoms)`
+      : "";
+    return `${rmsd.toFixed(digits)} Å${count}`;
+  }
+
+  function appendStat(list, label, value) {
+    const row = document.createElement("div");
+    const term = document.createElement("dt");
+    const detail = document.createElement("dd");
+    term.textContent = label;
+    detail.textContent = value;
+    row.append(term, detail);
+    list.append(row);
+  }
+
+  function niceStep(span, count) {
+    if (!(span > 0)) return 1;
+    const raw = span / Math.max(count, 1);
+    const power = 10 ** Math.floor(Math.log10(raw));
+    const scaled = raw / power;
+    const nice = scaled <= 1.5 ? 1 : scaled <= 3 ? 2 : scaled <= 7 ? 5 : 10;
+    return nice * power;
+  }
+
+  function cycleStep(span) {
+    if (span <= 10) return 1;
+    if (span <= 20) return 2;
+    if (span <= 50) return 5;
+    return Math.max(1, Math.round(niceStep(span, 6)));
+  }
+
+  function axisTicks(min, max, step) {
+    const values = [];
+    const start = Math.ceil((min - step * 1e-6) / step) * step;
+    for (let value = start; value <= max + step * 1e-6; value += step) {
+      values.push(Number(value.toPrecision(12)));
+      if (values.length > 12) break;
+    }
+    return values;
+  }
+
+  function svgEl(name, attrs) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+    Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, String(value)));
+    return node;
+  }
+
+  function formatAxisTick(value, step) {
+    const abs = Math.abs(step);
+    if (abs > 0 && abs < 0.001) return value.toExponential(1);
+    const digits = abs >= 0.1 ? 2 : abs >= 0.01 ? 3 : 4;
+    return value.toFixed(digits);
+  }
+
+  function formatPoint(value) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+    const abs = Math.abs(value);
+    if (abs !== 0 && abs < 0.0001) return value.toExponential(2);
+    if (abs < 0.01) return value.toFixed(4);
+    return value.toFixed(3);
+  }
+
+  function yRange(values) {
+    let yMin = Math.min(...values);
+    let yMax = Math.max(...values);
+    if (!(yMax - yMin > 1e-8)) {
+      const pad = Math.max(Math.abs(yMax) * 0.2, 1e-4);
+      return [yMin - pad, yMax + pad];
+    }
+    const room = (yMax - yMin) * 0.12;
+    return [yMin - room, yMax + room];
+  }
+
+  function finiteRows(rows) {
+    return (rows || [])
+      .filter((row) => Number.isFinite(row.cycle) && Number.isFinite(row.value))
+      .slice()
+      .sort((left, right) => left.cycle - right.cycle);
+  }
+
+  function cyclePlot({ ariaLabel, left, right }) {
+    const sides = [left, right].filter((group) => Array.isArray(group) && group.length);
+    sides.forEach((group) => {
+      group.forEach((series) => {
+        series.rows = finiteRows(series.rows);
+      });
+    });
+    const used = sides
+      .map((group) => group.filter((series) => series.rows.length))
+      .filter((group) => group.length);
+    if (!used.length) return null;
+    const [leftSeries, rightSeries] = used;
+    const width = 720;
+    const height = 280;
+    const pad = { left: 72, right: rightSeries ? 78 : 18, top: 16, bottom: 46 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const cycles = used.flatMap((group) => group.flatMap((series) => series.rows.map((row) => row.cycle)));
+    let xMin = Math.min(...cycles);
+    let xMax = Math.max(...cycles);
+    const xPad = Math.max((xMax - xMin) * 0.06, 0.35);
+    xMin -= xPad;
+    xMax += xPad;
+    const xOf = (cycle) => pad.left + ((cycle - xMin) / (xMax - xMin)) * plotW;
+    const yScale = (values) => {
+      const [yMin, yMax] = yRange(values);
+      const step = niceStep(yMax - yMin, 5);
+      return {
+        yMin,
+        yMax,
+        step,
+        yOf: (value) => pad.top + (1 - (value - yMin) / (yMax - yMin)) * plotH,
+      };
+    };
+    const leftAxis = yScale(leftSeries.flatMap((series) => series.rows.map((row) => row.value)));
+    const rightAxis = rightSeries
+      ? yScale(rightSeries.flatMap((series) => series.rows.map((row) => row.value)))
+      : null;
+    const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": ariaLabel });
+    const title = svgEl("title", {});
+    title.textContent = ariaLabel;
+    svg.append(title);
+    axisTicks(leftAxis.yMin, leftAxis.yMax, leftAxis.step).forEach((tick) => {
+      const y = leftAxis.yOf(tick);
+      svg.append(svgEl("line", { class: "grid", x1: pad.left, y1: y, x2: pad.left + plotW, y2: y }));
+      const label = svgEl("text", { class: "tick", x: pad.left - 8, y: y + 4, "text-anchor": "end" });
+      label.textContent = formatAxisTick(tick, leftAxis.step);
+      svg.append(label);
+    });
+    if (rightAxis) {
+      axisTicks(rightAxis.yMin, rightAxis.yMax, rightAxis.step).forEach((tick) => {
+        const label = svgEl("text", {
+          class: "tick",
+          x: pad.left + plotW + 8,
+          y: rightAxis.yOf(tick) + 4,
+          "text-anchor": "start",
+        });
+        label.textContent = formatAxisTick(tick, rightAxis.step);
+        svg.append(label);
+      });
+    }
+    svg.append(svgEl("line", {
+      class: "axis",
+      x1: pad.left,
+      y1: pad.top,
+      x2: pad.left,
+      y2: pad.top + plotH,
+    }));
+    svg.append(svgEl("line", {
+      class: "axis",
+      x1: pad.left + plotW,
+      y1: pad.top,
+      x2: pad.left + plotW,
+      y2: pad.top + plotH,
+    }));
+    svg.append(svgEl("line", {
+      class: "axis",
+      x1: pad.left,
+      y1: pad.top + plotH,
+      x2: pad.left + plotW,
+      y2: pad.top + plotH,
+    }));
+    axisTicks(xMin, xMax, cycleStep(xMax - xMin)).forEach((tick) => {
+      const x = xOf(tick);
+      if (x < pad.left - 1 || x > pad.left + plotW + 1) return;
+      const label = svgEl("text", { class: "tick", x, y: pad.top + plotH + 18, "text-anchor": "middle" });
+      label.textContent = String(Math.round(tick));
+      svg.append(label);
+    });
+    const xLabel = svgEl("text", {
+      class: "tick",
+      x: pad.left + plotW / 2,
+      y: height - 6,
+      "text-anchor": "middle",
+    });
+    xLabel.textContent = "Cycle";
+    svg.append(xLabel);
+    const draw = (series, axis) => {
+      if (series.rows.length >= 2) {
+        const path = series.rows.map((row) => `${xOf(row.cycle)},${axis.yOf(row.value)}`).join(" ");
+        svg.append(svgEl("polyline", { class: series.lineClass, points: path }));
+      }
+      series.rows.forEach((row) => {
+        const dot = svgEl("circle", {
+          class: series.dotClass,
+          cx: xOf(row.cycle),
+          cy: axis.yOf(row.value),
+          r: 3.5,
+        });
+        const tip = svgEl("title", {});
+        tip.textContent = `Cycle ${row.cycle}: ${series.name} ${formatPoint(row.value)}`;
+        dot.append(tip);
+        svg.append(dot);
+      });
+    };
+    leftSeries.forEach((series) => draw(series, leftAxis));
+    if (rightAxis) rightSeries.forEach((series) => draw(series, rightAxis));
+    return { svg, split: Boolean(rightSeries) };
+  }
+
+  function rFactorFigure(series) {
+    const points = series
+      .filter((row) => Number.isFinite(row.cycle) && Number.isFinite(row.r_factor))
+      .slice()
+      .sort((left, right) => left.cycle - right.cycle);
+    if (points.length < 1) return null;
+    const left = [{
+      name: "R factor",
+      swatch: "r-factor",
+      lineClass: "r-factor",
+      dotClass: "dot-r",
+      rows: points.map((row) => ({ cycle: row.cycle, value: row.r_factor })),
+    }];
+    const free = points.filter((row) => Number.isFinite(row.r_free));
+    if (free.length) {
+      left.push({
+        name: "Free R factor",
+        swatch: "r-free",
+        lineClass: "r-free",
+        dotClass: "dot-free",
+        rows: free.map((row) => ({ cycle: row.cycle, value: row.r_free })),
+      });
+    }
+    const figure = cyclePlot({ ariaLabel: "R factor versus refinement cycle", left });
+    return figure ? { ...figure, legend: left } : null;
+  }
+
+  function shiftRows(shifts, key) {
+    return shifts
+      .filter((row) => Number.isFinite(row.cycle) && Number.isFinite(row[key]))
+      .map((row) => ({ cycle: row.cycle, value: row[key] }));
+  }
+
+  function shiftFigure(shifts) {
+    const maximum = shiftRows(shifts, "maximum");
+    const average = shiftRows(shifts, "average");
+    const rms = shiftRows(shifts, "rms");
+    const series = [
+      {
+        name: "Maximum",
+        swatch: "shift-maximum",
+        lineClass: "shift-maximum",
+        dotClass: "dot-shift-maximum",
+        rows: maximum,
+      },
+      {
+        name: "Average",
+        swatch: "shift-average",
+        lineClass: "shift-average",
+        dotClass: "dot-shift-average",
+        rows: average,
+      },
+      {
+        name: "RMS",
+        swatch: "shift-rms",
+        lineClass: "shift-rms",
+        dotClass: "dot-shift-rms",
+        rows: rms,
+      },
+    ].filter((item) => item.rows.length);
+    if (!series.length) return null;
+    const maxAbs = Math.max(0, ...maximum.map((row) => Math.abs(row.value)));
+    const smallAbs = Math.max(0, ...average.concat(rms).map((row) => Math.abs(row.value)));
+    const split = maximum.length > 0 && smallAbs > 0 && maxAbs / smallAbs > 8;
+    const figure = cyclePlot({
+      ariaLabel: "Positional shift versus refinement cycle",
+      left: split ? [series[0]] : series,
+      right: split ? series.slice(1) : null,
+    });
+    return figure ? { ...figure, legend: series } : null;
+  }
+
+  function appendPlot(host, heading, figure, note) {
+    const title = document.createElement("h4");
+    title.textContent = heading;
+    host.append(title, figure.svg);
+    if (note) {
+      const line = document.createElement("p");
+      line.className = "hint";
+      line.textContent = note;
+      host.append(line);
+    }
+    const legend = document.createElement("p");
+    legend.className = "refinement-legend";
+    figure.legend.forEach((item) => {
+      const entry = document.createElement("span");
+      const swatch = document.createElement("i");
+      swatch.className = item.swatch;
+      entry.append(swatch, document.createTextNode(item.name));
+      legend.append(entry);
+    });
+    host.append(legend);
+  }
+
+  function showRefinementSummary(summary) {
+    const box = document.getElementById("refinement-summary");
+    if (!box) return;
+    const cycles = summary && Number(summary.cycles);
+    const stats = document.getElementById("refinement-stats");
+    const plot = document.getElementById("refinement-plot");
+    if (!summary || !Number.isFinite(cycles) || cycles <= 0) {
+      box.hidden = true;
+      if (stats) stats.replaceChildren();
+      if (plot) {
+        plot.hidden = true;
+        plot.replaceChildren();
+      }
+      return;
+    }
+    if (stats) {
+      stats.replaceChildren();
+      appendStat(stats, "Refinement cycles", String(cycles));
+      appendStat(stats, "R factor", formatRPair(summary.r_initial, summary.r_final));
+      appendStat(stats, "Free R factor", formatRPair(summary.rfree_initial, summary.rfree_final));
+      appendStat(stats, "Coordinate RMSD", formatRmsd(summary));
+    }
+    if (plot) {
+      plot.replaceChildren();
+      const series = Array.isArray(summary.series) ? summary.series : [];
+      const rFigure = rFactorFigure(series);
+      if (rFigure) {
+        appendPlot(plot, "R factor vs. refinement cycle", rFigure);
+      } else {
+        const note = document.createElement("p");
+        note.className = "hint";
+        note.textContent = "The REFMAC log did not list R factor at each cycle, so there is no plot.";
+        plot.append(note);
+      }
+      const shifts = Array.isArray(summary.shifts) ? summary.shifts : [];
+      const shift = shiftFigure(shifts);
+      if (shift) {
+        appendPlot(
+          plot,
+          "Positional shift vs. refinement cycle",
+          shift,
+          shift.split
+            ? "The left axis is the maximum shift, in Å. The right axis is the average and the RMS, also in Å."
+            : "Average, maximum, and RMS positional shift reported by REFMAC, in Å."
+        );
+      } else {
+        const note = document.createElement("p");
+        note.className = "hint";
+        note.textContent = "The REFMAC log did not list positional shifts at each cycle, so there is no shift plot.";
+        plot.append(note);
+      }
+      plot.hidden = false;
+    }
+    box.hidden = false;
+  }
+
   function showResult(data) {
     setViewerTitle(data);
     const savedFigure = figure.closest(".static-figure");
@@ -1024,6 +1393,7 @@
       savedFigure.hidden = true;
     }
     caption.textContent = data.caption;
+    showRefinementSummary(data.refinement);
     if (Array.isArray(data.steps) && data.steps.length) showReconstructionSteps(data.steps);
     if (data.viewer && data.viewer.voxel && data.iteration != null) {
       data.viewer.voxel.step = data.iteration;

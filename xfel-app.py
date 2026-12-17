@@ -93,7 +93,7 @@ WORKFLOWS = {
         "title": "Omit-model mFo−DFc map",
         "kicker": "Weighted difference map with refinement",
         "card": "Weighted difference map of an omit model against one set of observed amplitudes, with optional REFMAC.",
-        "how": "An mmCIF of intensities is converted with cif2mtz. An MTZ of reflections can be supplied instead. ctruncate converts intensities to amplitudes when the file does not already contain them. REFMAC writes the weighted DELFWT coefficient for the number of cycles you set. fft transforms it, optionally on the finer grid of a higher resolution with the extra terms set to zero, then Coot and PyMOL produce the figure.",
+        "how": "An mmCIF of intensities is converted with cif2mtz. An MTZ of reflections can be supplied instead. ctruncate converts intensities to amplitudes when the file does not already contain them. REFMAC writes the weighted DELFWT coefficient for the number of cycles you set. fft transforms it, optionally on the finer grid of a higher resolution with the extra terms set to zero, then Coot and PyMOL produce the figure. When that cycle count is greater than zero, the page under the 3D viewer reports the cycles, the initial and final R factor and free R factor, the coordinate RMSD, a plot of R factor against cycle, and a plot of the positional shifts against cycle.",
         "scan_key": "dark_pdb",
         "scan_label": "omit-model coordinates",
         "files": [
@@ -702,6 +702,8 @@ def job_status(job_id: str):
             "files": result["files"],
             "steps": result.get("steps"),
         }
+        if result.get("refinement"):
+            public_result["refinement"] = result["refinement"]
         if result.get("view_id"):
             public_result["view_id"] = result["view_id"]
             public_result["checkpoint"] = bool(result.get("checkpoint"))
