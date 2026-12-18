@@ -1592,6 +1592,7 @@ class ReconstructFormTests(unittest.TestCase):
         self.assertEqual(cfg["final_refmac_ncyc"], 0)
         self.assertEqual(cfg["refmac_bref"], "ISOT")
         self.assertEqual(cfg["refmac_type"], "REST")
+        self.assertEqual(cfg["refmac_hydrogen"], "NO")
         self.assertEqual(cfg["neighborhood_size"], 3)
         self.assertFalse(cfg["spline_seed"])
         self.assertEqual(cfg["spline_order"], 3)
@@ -1618,6 +1619,14 @@ class ReconstructFormTests(unittest.TestCase):
         self.assertTrue(cfg["restore_links"])
         self.assertFalse(cfg["update_link_distances"])
         self.assertIsNone(cfg["link_records"])
+
+    def test_refmac_hydrogen_mode_is_read_only_when_refinement_is_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            form = self._form(root, refmac_hydrogen="ALL")
+            self.assertEqual(parse_job("reconstruct", form, {}, root)["refmac_hydrogen"], "NO")
+            form["use_refmac"] = "on"
+            self.assertEqual(parse_job("reconstruct", form, {}, root)["refmac_hydrogen"], "ALL")
 
     def test_spline_order_is_read_only_when_the_spline_maximum_is_on(self):
         with tempfile.TemporaryDirectory() as tmp:

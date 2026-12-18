@@ -105,6 +105,8 @@ def refmac_keywords(
     refi_type: str = "REST",
     exclude=None,
     vdw_exclude=None,
+    *,
+    hydrogen: str = "NO",
 ) -> str:
     """REFMAC standard input.
 
@@ -113,10 +115,11 @@ def refmac_keywords(
     dictionary assigned on the command line. The fixed protocol follows.
     Exclusion lines, when present, come after that protocol. ``NCYC`` comes last.
 
-    ``bref`` and ``refi_type`` are the ``REFI BREF`` and ``REFI TYPE`` tokens.
+    ``bref``, ``refi_type``, and ``hydrogen`` set ``REFI BREF``, ``REFI TYPE``,
+    and ``MAKE HYDROGEN``, respectively. ``MAKE HOUT`` stays off.
     The defaults keep the Fo−Fo zero-cycle job on anisotropic restrained
     refinement. Omit maps and reconstruction pass the form values, whose
-    defaults are isotropic and restrained.
+    defaults are isotropic, restrained, and no hydrogens.
 
     ``exclude`` is a list of ``(chain, residue, atoms)`` specs. An atom list of
     ``*`` means every atom in that residue. ``vdw_exclude`` is a list of atom
@@ -128,7 +131,11 @@ def refmac_keywords(
         raise ValueError(f"REFI BREF must be ISOT, ANIS, MIXE, or OVER, got {bref!r}")
     if refi_type not in {"REST", "UNRE"}:
         raise ValueError(f"REFI TYPE must be REST or UNRE, got {refi_type!r}")
-    protocol = REFMAC_FIXED_KEYWORDS.replace("    TYPE REST -\n", f"    TYPE {refi_type} -\n", 1)
+    hydrogen = str(hydrogen).upper()
+    if hydrogen not in {"NO", "YES", "ALL"}:
+        raise ValueError(f"MAKE HYDROGEN must be NO, YES, or ALL, got {hydrogen!r}")
+    protocol = REFMAC_FIXED_KEYWORDS.replace("    HYDROGEN NO -\n", f"    HYDROGEN {hydrogen} -\n", 1)
+    protocol = protocol.replace("    TYPE REST -\n", f"    TYPE {refi_type} -\n", 1)
     protocol = protocol.replace("    BREF ANIS\n", f"    BREF {bref}\n", 1)
     parts: list[str] = []
     if leading and leading.strip():
@@ -897,16 +904,12 @@ def run_refinement(cfg: dict, emit) -> dict:
             ("xyzout", refined_pdb),
         ]
         custom_dictionary = cfg.get("custom_dictionary")
-        if custom_dictionary and int(cfg["refmac_ncyc"]) > 0:
+        # REFMAC can check ligand definitions even when NCYC is 0.
+        if custom_dictionary:
             refmac_files.append(("libin", custom_dictionary))
             session.emit(
                 f"Custom dictionary: {custom_dictionary}. "
                 "External restraints are read after this file and replace matching distances, angles, and dihedrals."
-            )
-        elif custom_dictionary:
-            session.emit(
-                "Custom dictionary was not used. REFMAC cycles is 0, "
-                "so the CCP4 monomer library is used."
             )
         site_missing = explicit_center is not None and not atoms
 
@@ -1018,6 +1021,7 @@ def run_refinement(cfg: dict, emit) -> dict:
                 refi_type=cfg.get("refmac_type", "REST"),
                 exclude=exclude_specs,
                 vdw_exclude=vdw_pairs,
+                hydrogen=cfg.get("refmac_hydrogen", "NO"),
             ),
             out / f"{dark_id}_vs_{light_id}_refmac{int(cfg['refmac_ncyc'])}.log",
         )

@@ -406,7 +406,7 @@
         <input type="checkbox" name="use_refmac" class="panel-switch" aria-controls="refmac-fields">
         Refine the model with REFMAC
       </label>
-      <p class="hint wide">Turn this on to set cycles, the B-factor model, the refinement type, external restraints, atoms excluded from restraints, van der Waals pairs left out of antibumping, harmonic restraints, protein harmonic restraints, and a custom dictionary. Distance, angle, and dihedral restraints name atoms anywhere in the model. Exclusions and the custom dictionary apply to the whole model. Turn it off to calculate the map with zero cycles.</p>
+      <p class="hint wide">Turn this on to set cycles, the B-factor model, the refinement type, hydrogen handling, external restraints, atoms excluded from restraints, van der Waals pairs left out of antibumping, harmonic restraints, protein harmonic restraints, and a custom dictionary. Distance, angle, and dihedral restraints name atoms anywhere in the model. Exclusions and the custom dictionary apply to the whole model. Turn it off to calculate the map with zero cycles.</p>
       <div id="refmac-fields" class="panel-fields wide" hidden>
         {% if spec.slug == 'reconstruct' %}
         <label>Number of refinement cycles for the initial omit model
@@ -442,6 +442,14 @@
             <option value="UNRE">UNREstrained</option>
           </select>
           <span class="hint">REFMAC keyword <code>REFI TYPE</code>. Restrained is the default. Unrestrained refinement ignores geometry, and the restraint sections below stay hidden.</span>
+        </label>
+        <label>Hydrogen handling
+          <select name="refmac_hydrogen" disabled>
+            <option value="NO" selected>NO — ignore hydrogens</option>
+            <option value="YES">YES — use hydrogens in the input model</option>
+            <option value="ALL">ALL — add and use riding hydrogens</option>
+          </select>
+          <span class="hint">REFMAC keyword <code>MAKE HYDROGEN</code>. Hydrogens are not written to the output coordinates (<code>MAKE HOUT NO</code>).</span>
         </label>
         <div id="restraint-fields" class="panel-fields">
         <fieldset>
@@ -643,7 +651,7 @@
           </label>
           <p class="hint">Turn this on to choose a monomer library. Turn it off to use none, including after a file was chosen.</p>
           <div id="custom-dictionary-fields" class="panel-fields" hidden>
-            <p class="hint">The dictionary applies to the whole model. REFMAC reads the file only when the cycle count is greater than zero. With zero cycles this file is ignored. Distance, angle, and dihedral restraints are read after this file, so they replace matching geometry in the dictionary.</p>
+            <p class="hint">The dictionary applies to the whole model, even at zero cycles. REFMAC can still check ligand definitions when it calculates a map without refining coordinates. Distance, angle, and dihedral restraints are read after this file, so they replace matching geometry in the dictionary.</p>
             <div class="file-actions">
               <label class="file-btn" aria-pressed="false">
                 <input type="file" name="file_custom_dictionary" accept=".cif,.lib,.gz" disabled>

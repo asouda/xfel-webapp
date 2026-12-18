@@ -789,6 +789,7 @@ def resolve_input_file(form, files, key: str, label: str, output_dir: Path, proj
 
 _BREF_TOKENS = {"ISOT", "ANIS", "MIXE", "OVER"}
 _TYPE_TOKENS = {"REST", "UNRE"}
+_HYDROGEN_TOKENS = {"NO", "YES", "ALL"}
 
 
 def _resolution_limits(form, source: str) -> tuple[float | None, float | None]:
@@ -817,14 +818,14 @@ def _fft_grid(form, source: str, lowres: float | None, dmin: float | None) -> fl
     return value
 
 
-def _refmac_settings(form) -> tuple[int, str, str, bool]:
-    """Cycles, ``REFI BREF``, ``REFI TYPE``, and whether the section is on.
+def _refmac_settings(form) -> tuple[int, str, str, str, bool]:
+    """Cycles, ``REFI BREF``, ``REFI TYPE``, ``MAKE HYDROGEN``, and whether the section is on.
 
     The section off means zero cycles. The keyword defaults are still stored
     so a later zero-cycle job has a complete protocol.
     """
     if not _flag(form, "use_refmac"):
-        return 0, "ISOT", "REST", False
+        return 0, "ISOT", "REST", "NO", False
     cycles = _int(form, "refmac_ncyc", "REFMAC cycles")
     if cycles < 0:
         raise FormError("REFMAC cycles cannot be negative. Use 0 to calculate the map without moving atoms.")
@@ -834,7 +835,10 @@ def _refmac_settings(form) -> tuple[int, str, str, bool]:
     kind = (_text(form, "refmac_type") or "REST").upper()
     if kind not in _TYPE_TOKENS:
         raise FormError("Refinement type must be RESTrained or UNREstrained.")
-    return cycles, bref, kind, True
+    hydrogen = (_text(form, "refmac_hydrogen") or "NO").upper()
+    if hydrogen not in _HYDROGEN_TOKENS:
+        raise FormError("Hydrogen handling must be NO, YES, or ALL.")
+    return cycles, bref, kind, hydrogen, True
 
 
 def _initial_refmac_cycles(form, refine: bool, step_cycles: int) -> int:
@@ -975,7 +979,7 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
         )
     elif workflow == "refinement":
         positive, negative = _difference_levels(form)
-        cycles, bref, refi_type, refine = _refmac_settings(form)
+        cycles, bref, refi_type, hydrogen, refine = _refmac_settings(form)
         distances, distance_sigma, angles, angle_sigma, dihedrals, dihedral_sigma = _active_restraints(form, refine)
         center_mode, center_xyz = _map_center(form)
         custom_dictionary = _custom_dictionary(form, files, output_dir, project) if refine else None
@@ -988,6 +992,7 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
                 "refmac_ncyc": cycles,
                 "refmac_bref": bref,
                 "refmac_type": refi_type,
+                "refmac_hydrogen": hydrogen,
                 "exclude_restraints": _exclude_restraints(form, refine),
                 "vdw_exclude_pairs": _vdw_exclude_pairs(form, refine),
                 "harmonic_atoms": harmonic_atoms,
@@ -1014,7 +1019,7 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
         )
     elif workflow == "reconstruct":
         positive, negative = _difference_levels(form)
-        cycles, bref, refi_type, refine = _refmac_settings(form)
+        cycles, bref, refi_type, hydrogen, refine = _refmac_settings(form)
         n_atoms, density_cutoff, candidate_atoms = _reconstruction_counts(
             form,
             count_name="n_atoms",
@@ -1067,6 +1072,7 @@ def parse_job(workflow: str, form, files, project: Path) -> dict:
                 "final_refmac_ncyc": _final_refmac_cycles(form, refine, cycles),
                 "refmac_bref": bref,
                 "refmac_type": refi_type,
+                "refmac_hydrogen": hydrogen,
                 "map_center": center_mode,
                 "map_center_xyz": center_xyz,
                 "distance_restraints": distances,

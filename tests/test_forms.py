@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 from werkzeug.datastructures import FileStorage
 
@@ -49,6 +50,7 @@ from xfel_web.pipelines import (
     is_reflection_mtz,
     refmac_amplitude_cad_keywords,
     refmac_keywords,
+    run_refinement,
 )
 from xfel_web.restraints import external_angle_keywords, external_dihedral_keywords, external_distance_keywords
 
@@ -701,6 +703,47 @@ class RefinementFormTests(unittest.TestCase):
         self.assertEqual(cfg["custom_dictionary"], library.resolve())
         self.assertEqual(cfg["refmac_ncyc"], 0)
 
+    def test_refmac_receives_the_custom_dictionary_at_zero_cycles(self):
+        class RefmacReached(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            library = root / "ligand.cif"
+            library.write_text("data_comp_list\n")
+            mtz = root / "obs.mtz"
+            mtz.write_bytes(b"MTZ ")
+            form = self._form(
+                root,
+                use_refmac="on",
+                refmac_ncyc="0",
+                path_custom_dictionary=str(library),
+                path_light_sf=str(mtz),
+                map_center="cartesian",
+                center_x="0",
+                center_y="0",
+                center_z="0",
+            )
+            for enabled in (True, False):
+                with self.subTest(custom_dictionary=enabled):
+                    if enabled:
+                        form["use_custom_dictionary"] = "on"
+                    else:
+                        form.pop("use_custom_dictionary")
+                    cfg = parse_job("refinement", form, {}, root)
+                    with patch("xfel_web.pipelines.Ccp4Session") as session_type:
+                        session = session_type.return_value
+                        session.output_dir = cfg["output_dir"]
+                        session.mtz_labels.return_value = ["F", "SIGF"]
+                        session.mtz_resolution_angstrom.return_value = (30.0, 1.89)
+                        session.run_ccp4.side_effect = RefmacReached
+                        with self.assertRaises(RefmacReached):
+                            run_refinement(cfg, print)
+                    program, files, keywords, _ = session.run_ccp4.call_args.args
+                    self.assertEqual(program, "refmac5")
+                    self.assertIn("NCYC 0", keywords.splitlines())
+                    self.assertEqual(dict(files).get("libin"), library.resolve() if enabled else None)
+
     def test_reflection_mtz_path_is_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -840,6 +883,7 @@ class RefinementFormTests(unittest.TestCase):
                     refmac_ncyc="5",
                     refmac_bref="ANIS",
                     refmac_type="UNRE",
+                    refmac_hydrogen="ALL",
                     use_distance_restraints="on",
                     distance_restraints="MN1 O5",
                 ),
@@ -849,10 +893,32 @@ class RefinementFormTests(unittest.TestCase):
         self.assertEqual(cfg["refmac_ncyc"], 0)
         self.assertEqual(cfg["refmac_bref"], "ISOT")
         self.assertEqual(cfg["refmac_type"], "REST")
+        self.assertEqual(cfg["refmac_hydrogen"], "NO")
         self.assertFalse(cfg["harmonic_protein"])
         self.assertEqual(cfg["distance_restraints"], [])
         self.assertEqual(cfg["exclude_restraints"], [])
         self.assertEqual(cfg["vdw_exclude_pairs"], [])
+
+    def test_refmac_hydrogen_modes_pass_from_form_to_keyword(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for value, expected in (("", "NO"), ("NO", "NO"), ("yes", "YES"), ("ALL", "ALL")):
+                with self.subTest(value=value):
+                    form = self._form(root, use_refmac="on", refmac_hydrogen=value)
+                    cfg = parse_job("refinement", form, {}, root)
+                    self.assertEqual(cfg["refmac_hydrogen"], expected)
+                    text = refmac_keywords(cfg["refmac_ncyc"], hydrogen=cfg["refmac_hydrogen"])
+                    self.assertIn(f"MAKE -\n    HYDROGEN {expected} -\n    HOUT NO -", text)
+                    self.assertTrue(text.endswith("NCYC 0\nEND"))
+
+    def test_invalid_refmac_hydrogen_mode_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            form = self._form(root, use_refmac="on", refmac_hydrogen="MAYBE")
+            with self.assertRaisesRegex(FormError, "Hydrogen handling must be NO, YES, or ALL"):
+                parse_job("refinement", form, {}, root)
+        with self.assertRaisesRegex(ValueError, "MAKE HYDROGEN must be NO, YES, or ALL"):
+            refmac_keywords(0, hydrogen="MAYBE")
 
     def test_exclude_restraints_follow_the_switch(self):
         text = "A 416 *\nA 189 CA CB CG"

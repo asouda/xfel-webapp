@@ -19,9 +19,10 @@ Shared crystallographic meaning is on the [background](concepts.md) page. Each w
 | Extended map border (Å) | In the Resolution subframe. Padding around the model, in ångströms. Default 5 |
 | Phase source | Fo−Fo only. Default is the light validation file |
 | Sharpening ΔB (Å²) | 2mFo−DFc only. Default −40 |
-| REFMAC refinement | Omit map and reconstruction. The section starts off, which sets zero cycles. On shows cycles, B-factor refinement, refinement type, restraints, atoms excluded from restraints, van der Waals pair exclusions, the protein harmonic restraint, and the custom dictionary |
+| REFMAC refinement | Omit map and reconstruction. The section starts off, which sets zero cycles. On shows cycles, B-factor refinement, refinement type, hydrogen handling, restraints, atoms excluded from restraints, van der Waals pair exclusions, the protein harmonic restraint, and the custom dictionary |
 | B-factor refinement | `REFI BREF`. ISOTropic (default), ANISotropic, MIXEd, or OVERall |
 | Refinement type | `REFI TYPE`. RESTrained (default) or UNREstrained |
+| Hydrogen handling | `MAKE HYDROGEN`. `NO` (default) ignores input hydrogens, `YES` uses only input hydrogens, and `ALL` adds and uses riding hydrogens. `MAKE HOUT NO` still omits hydrogens from output coordinates |
 | REFMAC cycles | Shown while REFMAC refinement is on. `0` does not move atoms. The section off forces `0`. The reconstruction has three counts: the initial omit model, each later step, and the finished model |
 | Number of atoms to reconstruct | Reconstruction only. How many heavy atoms to insert. Default 1 |
 | Density cutoff | Reconstruction only. Voxel density below which the located peak is noise. Reconstruction of that site stops and the atom is not added. When the additional site is also being reconstructed, the run continues with that site. A peak equal to the cutoff is kept. Default 0 |
@@ -117,7 +118,7 @@ The reconstruction form does not show the switches for Mn/Ca–O bonds, ray trac
 
 ## Omit-map restraints
 
-These fields are inside REFMAC refinement, on the omit map and the reconstruction. The section starts off. While it is off the fields are hidden, nothing from the section is submitted, and the cycle count is 0. Turn the section on to set cycles, `REFI BREF`, `REFI TYPE`, the restraints, the exclusions, the protein harmonic restraint, and a custom dictionary. `REFI BREF` is ISOTropic, ANISotropic, MIXEd, or OVERall, and the default is ISOTropic. `REFI TYPE` is RESTrained or UNREstrained, and the default is RESTrained. The Fo−Fo zero-cycle job is not this section. It stays `REFI TYPE REST` and `BREF ANIS`.
+These fields are inside REFMAC refinement, on the omit map and the reconstruction. The section starts off. While it is off the fields are hidden, nothing from the section is submitted, and the app uses zero cycles and `MAKE HYDROGEN NO`. Turn the section on to set cycles, `REFI BREF`, `REFI TYPE`, `MAKE HYDROGEN`, the restraints, the exclusions, the protein harmonic restraint, and a custom dictionary. `REFI BREF` is ISOTropic, ANISotropic, MIXEd, or OVERall, and the default is ISOTropic. `REFI TYPE` is RESTrained or UNREstrained, and the default is RESTrained. The Fo−Fo zero-cycle job is not this section. It stays `REFI TYPE REST`, `BREF ANIS`, and `MAKE HYDROGEN NO`.
 
 Each atom is `chain residue atom`, for example `A 416 MN1`. The two atoms of a distance, and the atoms of an angle or a dihedral, can sit in different residues. A distance row has two atoms, an optional distance in ångströms, and an optional sigma. An angle row has three atoms, an optional angle in degrees, and an optional sigma. A dihedral row has four atoms, an optional angle from −180 to 180 degrees, and an optional sigma.
 
@@ -125,7 +126,7 @@ The torsion is the angle between the plane of the first three atoms and the plan
 
 Van der Waals exclusions and restraint exclusions start off. A van der Waals row names two atoms, each as `chain residue atom`. The two atoms can be in different residues. Each pair is written as `vdwrestraints exclude between atoms`. A restraint-exclusion line is `chain residue atoms`, for example `A 416 *` or `A 189 CA CB CG`. A star means every atom in that residue. Each line is written as `restraint exclude residue <number> <chain> atoms <names>`, which turns off every restraint on those atoms. Both apply to the whole model and are sent only while their switch is on and the REFMAC section is on.
 
-A custom dictionary is a `LIBIN` line. The file fields are shown only while its switch is on, and turning the switch off uses no dictionary. The file is passed only when the switch is on and the cycle count is greater than zero. Zero cycles keeps the CCP4 monomer library. The external restraints are read after the dictionary, so they replace matching distances, angles, and dihedrals in that file.
+A custom dictionary is passed to REFMAC as `LIBIN` when **Use a custom dictionary** is on, including at zero cycles. REFMAC can still check ligand definitions when it calculates a map without refining coordinates. With the switch off, REFMAC uses only its built-in library. The external restraints are read after the dictionary, so they replace matching distances, angles, and dihedrals in that file.
 
 The protein harmonic switch is off on both forms. Its sigma field is hidden until the switch is on. The default sigma is 0.1 Å, and a blank field keeps that default. A sigma of zero or less is rejected while the switch is on. The lines are `exte harm` restraints, one per protein atom outside the main site and the additional site. Neighbouring residues are included. They are written only when the cycle count is greater than zero. On a reconstruction, an atom that already has a harmonic line from an earlier iteration keeps that line.
 
