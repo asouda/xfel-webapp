@@ -1,0 +1,1 @@
+/Users/souda/myGitHub/xfel-webapp/scripts/make_mixed_aniso.py

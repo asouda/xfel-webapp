@@ -50,11 +50,11 @@ when the project cannot be written.
 
 Example::
 
-    python prepare_summary.py \\
+    python scripts/prepare_summary.py \\
         runs/reconstruct/9z35_confA_omitOEXsidechains6HOH_refmac20 \\
         --resid A602,A170,A189,A332,A333,A342,A344,C354,A705,A712,A738,A776,A814,A856
 
-    python prepare_summary.py runs/refinement/6w1v_omitO6_single_confB
+    python scripts/prepare_summary.py runs/refinement/6w1v_omitO6_single_confB
 """
 
 from __future__ import annotations

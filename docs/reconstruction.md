@@ -118,10 +118,10 @@ The same table is written when the run finishes, including a run that stops befo
 
 ## Viewer summary
 
-`prepare_summary.py` writes `summary/` beside the iteration directories. It links the reference model, each iteration's refined model and map clip, and `{omit model name}_reconstructed_final.pdb`. The VMD, ChimeraX, and Maestro files in that folder show the site and its neighbouring residues. A run that reconstructed two sites puts each site in its own Maestro group. **Prepare summary** on the reconstruction page runs the same script after the job succeeds. Residue fields left blank are read from `inputs/sites.json`, then from the PyMOL scripts.
+`scripts/prepare_summary.py` writes `summary/` beside the iteration directories. It links the reference model, each iteration's refined model and map clip, and `{omit model name}_reconstructed_final.pdb`. The VMD, ChimeraX, and Maestro files in that folder show the site and its neighbouring residues. A run that reconstructed two sites puts each site in its own Maestro group. **Prepare summary** on the reconstruction page runs the same script after the job succeeds. Residue fields left blank are read from `inputs/sites.json`, then from the PyMOL scripts.
 
 ```bash
-python prepare_summary.py runs/reconstruct/<run> --resid A416,A189
+python scripts/prepare_summary.py runs/reconstruct/<run> --resid A416,A189
 ```
 
 When Schrödinger is installed, Maestro opens `summary/loadMaestro.prjzip`. When it is not installed, the summary writes `summary/loadMaestro.cmd`.

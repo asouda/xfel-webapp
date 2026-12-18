@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import prepare_summary as summary
+import scripts.prepare_summary as summary
 
 
 def _touch(folder: Path, name: str) -> Path:

@@ -22,7 +22,7 @@ from xfel_web.ccp4 import (
     scan_hetatm,
     viewer_pymol_text,
 )
-from prepare_summary import parse_residues, prepare, run_directory
+from scripts.prepare_summary import parse_residues, prepare, run_directory
 from xfel_web.forms import FormError, decompress_gzip, parse_job
 from xfel_web.interrupt import CalculationStopped, Interrupt, activate, deactivate
 from xfel_web.pipelines import RUNNERS

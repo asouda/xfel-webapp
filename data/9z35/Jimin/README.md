@@ -5,6 +5,7 @@
 | `9z35_ConfA_refmac3C.pdb` | single conformation (A, 35%) refined using 20 refmac cycles **with CaMn<sub>4</sub>O<sub>5</sub>+[Ores] omitted** |
 | `9z35_ConfA_refmac3C_all_LINKs.pdb` | refmac3C model **with full set of LINK records (including for omitted atoms)** |
 | `9z35_ConfA_refmac4C.pdb` | refmac3C model **with CaMn<sub>4</sub>O<sub>5</sub> reconstructed at highest ED peaks in omit density** |
+| `9z35_New1C_4F.pdb`       | refmac3C + OECA2 + OECB2 + some additional modification far away from OECs |
 | `9z35_OECA2.pdb`          | OEX A 602+[res] site (A, 35%) manually fitted from omit density (no refinement)                                                |
 | `9z35_OECB2.pdb`          | OEX a 602+[res] site (A, 35%) manually fitted from omit density (no refinement)                                                |
 |---------------------------|------------------------------------------------------------------------------------------------------------------------------|
