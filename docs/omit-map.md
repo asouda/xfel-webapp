@@ -196,7 +196,7 @@ The omit model’s own structure-factor file is not an input. \(F_o\) comes from
 | Exclude van der Waals restraints | Inside the section. Switch starts off. Each row names a pair of atoms left out of antibumping restraints, written as `vdwrestraints exclude between atoms` |
 | Exclude restraints | Inside the section. Switch starts off. Each line names a chain, a residue, and atoms left out of every restraint. `*` means every atom in that residue. Written as `restraint exclude` |
 | Protein harmonic restraints and sigma | Inside the section. Switch starts off. Holds every protein atom, in every chain, except the main site and the additional site. Neighbouring residues are restrained. Default sigma 0.1 Å. Applied only when the cycle count is greater than zero |
-| Harmonic restraints, specified atoms | Inside the section. Switch starts off. One atom per line, `chain residue atom`, with an optional sigma. A blank sigma uses 0.1 Å |
+| Harmonic restraints, specified atoms | Inside the section. Switch starts off. One atom per line, `chain residue atom`, with an optional sigma. `*` selects every atom in that residue. A blank sigma uses 0.1 Å |
 | Custom dictionary | Inside the section. Switch starts off. Extra monomer library, used only when the switch is on and the cycle count is greater than zero. External restraints are read after it |
 | Resolution source | Shell of the `DELFWT` coefficients. Explicit cutoffs show the two fields |
 | Custom FFT grid for the final map | Off uses that shell. On, a smaller number samples the finer grid, with zero amplitude beyond the coefficients |

@@ -36,6 +36,7 @@ from xfel_web.restraints import (
     external_angle_keywords,
     external_dihedral_keywords,
     external_distance_keywords,
+    expand_harmonic_atoms,
     external_harmonic_keywords,
     protein_harmonic_lines,
 )
@@ -950,6 +951,7 @@ def run_refinement(cfg: dict, emit) -> dict:
         harmonic_text = ""
         if harmonic_atoms and int(cfg["refmac_ncyc"]) > 0:
             harmonic_sigma = float(cfg.get("harmonic_sigma", 0.1))
+            harmonic_atoms = expand_harmonic_atoms(files["dark_pdb"], harmonic_atoms)
             harmonic_text = external_harmonic_keywords(harmonic_atoms, harmonic_sigma)
             used = []
             for atom in harmonic_atoms:

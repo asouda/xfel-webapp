@@ -168,6 +168,98 @@ def is_protein_atom(record: str, resname: str) -> bool:
     return name not in _NUCLEIC_RESIDUES and name not in _SOLVENT_RESIDUES
 
 
+def residue_atoms(pdb_path: Path, chain: str, resi: int, alt: str = "") -> list[dict]:
+    """Every atom of one residue, in file order.
+
+    A blank ``alt`` keeps every altloc. An altloc limits the selection to that
+    conformer. Every insertion at ``resi`` is included, and the insertion code
+    stays on the atom. A repeated record is returned once. Waters, ligands, and
+    hydrogens are included.
+    """
+    chain = str(chain)
+    resi = int(resi)
+    alt = str(alt or "").strip()
+    atoms: list[dict] = []
+    seen: set[tuple] = set()
+    residue_found = False
+    for raw in Path(pdb_path).read_text(encoding="utf-8", errors="replace").splitlines():
+        if not raw.startswith(("ATOM", "HETATM")) or len(raw) < 27:
+            continue
+        if (raw[21] if len(raw) > 21 else " ") != chain:
+            continue
+        try:
+            if int(raw[22:26]) != resi:
+                continue
+        except ValueError:
+            continue
+        residue_found = True
+        name = raw[12:16].strip()
+        if not name:
+            continue
+        atom_alt = raw[16].strip() if len(raw) > 16 else ""
+        if alt and atom_alt != alt:
+            continue
+        atom = {
+            "chain": chain,
+            "resi": resi,
+            "name": name,
+            "alt": atom_alt,
+            "icode": (raw[26] if len(raw) > 26 else " ").strip(),
+        }
+        key = harmonic_atom_key(atom)
+        if key in seen:
+            continue
+        seen.add(key)
+        atoms.append(atom)
+    where = f"chain {chain} residue {resi}"
+    filename = Path(pdb_path).name
+    if not atoms:
+        if alt and residue_found:
+            raise ValueError(f"No altloc {alt} atoms for {where} in {filename}")
+        raise ValueError(f"No atoms for {where} in {filename}")
+    return atoms
+
+
+def expand_harmonic_atoms(pdb_path: Path, atoms: list[dict]) -> list[dict]:
+    """Replace a ``*`` atom name with every atom in that residue.
+
+    An atom named on its own line is kept as written, including when the ``*``
+    line appears earlier. The first of those lines keeps the sigma. A ``*``
+    with an altloc selects only that altloc. A ``*`` without an altloc selects
+    every altloc and every insertion at that residue number.
+    """
+    explicit = {
+        harmonic_atom_key(atom)
+        for atom in atoms
+        if str(atom.get("name") or "").strip() != "*"
+    }
+    chosen: list[dict] = []
+    seen: set[tuple] = set()
+
+    def take(atom: dict) -> None:
+        key = harmonic_atom_key(atom)
+        if key in seen:
+            return
+        seen.add(key)
+        chosen.append(atom)
+
+    for atom in atoms:
+        if str(atom.get("name") or "").strip() != "*":
+            take(atom)
+            continue
+        sigma = atom.get("sigma")
+        for item in residue_atoms(
+            pdb_path, atom["chain"], int(atom["resi"]), str(atom.get("alt") or "")
+        ):
+            if harmonic_atom_key(item) in explicit:
+                continue
+            expanded = dict(item)
+            if sigma not in (None, ""):
+                expanded["sigma"] = sigma
+            take(expanded)
+    return chosen
+
+
 def harmonic_atom_key(atom: dict) -> tuple:
     """Chain, residue, insertion code, atom name, and altloc of one harmonic target."""
     chain = atom.get("chain")

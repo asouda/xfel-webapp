@@ -1073,6 +1073,13 @@ class RefinementFormTests(unittest.TestCase):
                     {"chain": "A", "resi": 189, "name": "O5", "alt": "B", "icode": "", "sigma": 0.05},
                 ],
             )
+            self.assertEqual(
+                parse_harmonic_atoms("A 416 *\nA 416 * 0.04\nA 189 * B 0.05\n"),
+                [
+                    {"chain": "A", "resi": 416, "name": "*", "alt": "", "icode": ""},
+                    {"chain": "A", "resi": 189, "name": "*", "alt": "B", "icode": "", "sigma": 0.05},
+                ],
+            )
             with self.assertRaises(FormError):
                 parse_harmonic_atoms("A 416 MN1 0.0")
             with self.assertRaises(FormError):
@@ -1115,7 +1122,7 @@ class RefinementFormTests(unittest.TestCase):
                     root,
                     use_refmac="on",
                     use_harmonic_atoms="on",
-                    harmonic_atom_lines="A 416 MN1\nA 189 O5 B\nA 416 CA 0.04",
+                    harmonic_atom_lines="A 416 MN1\nA 189 O5 B\nA 416 CA 0.04\nA 10 *",
                     harmonic_sigma="0.2",
                 ),
                 {},
@@ -1130,6 +1137,8 @@ class RefinementFormTests(unittest.TestCase):
         self.assertNotIn("sigma", cfg["harmonic_atoms"][0])
         self.assertEqual(cfg["harmonic_atoms"][1]["alt"], "B")
         self.assertEqual(cfg["harmonic_atoms"][2]["sigma"], 0.04)
+        self.assertEqual(cfg["harmonic_atoms"][3]["name"], "*")
+        self.assertEqual(cfg["harmonic_atoms"][3]["resi"], 10)
 
     def test_refmac_keywords_follow_the_form(self):
         with tempfile.TemporaryDirectory() as tmp:

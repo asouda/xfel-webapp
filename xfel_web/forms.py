@@ -492,7 +492,8 @@ def parse_harmonic_atoms(text: str) -> list[dict]:
 
     ``A 416 MN1`` uses the default sigma. ``A 416 MN1 0.03`` sets the sigma.
     ``A 416 O5 B`` names an altloc, and ``A 416 O5 B 0.05`` names both.
-    A repeated atom is ignored.
+    ``*`` selects every atom in the residue. That selection is resolved from
+    the model when the restraints are written. A repeated atom is ignored.
     """
     atoms = []
     seen: set[tuple] = set()
@@ -504,7 +505,8 @@ def parse_harmonic_atoms(text: str) -> list[dict]:
         if len(parts) not in {3, 4, 5}:
             raise FormError(
                 f"Harmonic-atom line {line_no} should be 'chain residue atom', "
-                "optionally followed by a sigma, for example 'A 416 MN1' or 'A 416 MN1 0.03'."
+                "optionally an altloc and a sigma, for example 'A 416 MN1', "
+                "'A 416 MN1 0.03', or 'A 416 *'."
             )
         chain, resi_text, name, *rest = parts
         if len(chain) != 1 or not chain.isalnum():

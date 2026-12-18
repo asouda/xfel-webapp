@@ -60,6 +60,12 @@ _chem_link.name
  O344OXT  ALA  . . OEO  . . 'ALA OXT - OEO MN2'
  O354OE1  OEO  . . GLU  . . 'OEO MN2 - GLU OE1'
  O354OE2  OEO  . . GLU  . . 'OEO MN3 - GLU OE2'
+ I712O    HOH  . . OEI  . . 'HOH O - OEI MN4 (W991)'
+ I814O    HOH  . . OEI  . . 'HOH O - OEI MN4 (W992)'
+ O702O    HOH  . . OEO  . . 'HOH O - OEO MN4 (W991)'
+ O765O    HOH  . . OEO  . . 'HOH O - OEO MN4 (W992)'
+ HISNE2MG HIS  . . CLA  . . 'HIS NE2 - CLA MG'
+ HISND1MG HIS  . . CLA  . . 'HIS ND1 - CLA MG'
 # ------------------------------------------------------
 #
 # --- DESCRIPTION OF MONOMERS ---
@@ -2493,7 +2499,7 @@ _chem_link_bond.atom_id_2
 _chem_link_bond.type
 _chem_link_bond.value_dist
 _chem_link_bond.value_dist_esd
- I170OD1  1 OD1  2 MN4  single  1.718  0.030
+ I170OD1  1 OD1  2 MN4  single  1.710  0.030
 #
 data_link_I170OD2
 #
@@ -2819,5 +2825,85 @@ _chem_link_bond.type
 _chem_link_bond.value_dist
 _chem_link_bond.value_dist_esd
  O354OE2  1 MN3  2 OE2  single  1.854  0.030
+#
+data_link_I712O
+#
+loop_
+_chem_link_bond.link_id
+_chem_link_bond.atom_1_comp_id
+_chem_link_bond.atom_id_1
+_chem_link_bond.atom_2_comp_id
+_chem_link_bond.atom_id_2
+_chem_link_bond.type
+_chem_link_bond.value_dist
+_chem_link_bond.value_dist_esd
+ I712O    1 O    2 MN4  single  1.896  0.030
+#
+data_link_I814O
+#
+loop_
+_chem_link_bond.link_id
+_chem_link_bond.atom_1_comp_id
+_chem_link_bond.atom_id_1
+_chem_link_bond.atom_2_comp_id
+_chem_link_bond.atom_id_2
+_chem_link_bond.type
+_chem_link_bond.value_dist
+_chem_link_bond.value_dist_esd
+ I814O    1 O    2 MN4  single  1.978  0.030
+#
+data_link_O702O
+#
+loop_
+_chem_link_bond.link_id
+_chem_link_bond.atom_1_comp_id
+_chem_link_bond.atom_id_1
+_chem_link_bond.atom_2_comp_id
+_chem_link_bond.atom_id_2
+_chem_link_bond.type
+_chem_link_bond.value_dist
+_chem_link_bond.value_dist_esd
+ O702O    1 O    2 MN4  single  2.109  0.030
+#
+data_link_O765O
+#
+loop_
+_chem_link_bond.link_id
+_chem_link_bond.atom_1_comp_id
+_chem_link_bond.atom_id_1
+_chem_link_bond.atom_2_comp_id
+_chem_link_bond.atom_id_2
+_chem_link_bond.type
+_chem_link_bond.value_dist
+_chem_link_bond.value_dist_esd
+ O765O    1 O    2 MN4  single  2.145  0.030
+#
+# --- LINKS: chlorophyll a Mg to His ligands (external restraints, 2.20 A) ---
+#
+data_link_HISNE2MG
+#
+loop_
+_chem_link_bond.link_id
+_chem_link_bond.atom_1_comp_id
+_chem_link_bond.atom_id_1
+_chem_link_bond.atom_2_comp_id
+_chem_link_bond.atom_id_2
+_chem_link_bond.type
+_chem_link_bond.value_dist
+_chem_link_bond.value_dist_esd
+ HISNE2MG 1 NE2  2 MG   single  2.200  0.030
+#
+data_link_HISND1MG
+#
+loop_
+_chem_link_bond.link_id
+_chem_link_bond.atom_1_comp_id
+_chem_link_bond.atom_id_1
+_chem_link_bond.atom_2_comp_id
+_chem_link_bond.atom_id_2
+_chem_link_bond.type
+_chem_link_bond.value_dist
+_chem_link_bond.value_dist_esd
+ HISND1MG 1 ND1  2 MG   single  2.200  0.030
  
 # ------------------------------------------------------

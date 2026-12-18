@@ -15,6 +15,7 @@ import numpy as np
 from xfel_web.ccp4 import Ccp4Session, reasonable_bond_commands, reasonable_bond_specs
 from xfel_web.pipelines import _omit_model_refinement, _viewer_scene
 from xfel_web.restraints import (
+    expand_harmonic_atoms,
     external_harmonic_keywords,
     protein_harmonic_lines,
     site_and_additional_residues,
@@ -163,6 +164,88 @@ class HarmonicTests(unittest.TestCase):
             "exte harm chain A residue 416 atom MN1 sigma 0.030\n"
             "exte harm chain A residue 189 atom O5 sigma 0.100",
         )
+
+    def test_a_star_selects_every_atom_in_the_residue(self):
+        lines = [
+            _polymer_line(1, "N", "N", chain="A", resi=416),
+            _polymer_line(2, "CA", "C", chain="A", resi=416),
+            _polymer_line(3, "CA", "C", chain="A", resi=416),
+            _polymer_line(4, "CB", "C", chain="A", resi=416, alt="B"),
+            _polymer_line(5, "H", "H", chain="A", resi=416),
+            _polymer_line(6, "MN", "MN", resname="OEX", chain="A", resi=416, record="HETATM"),
+            _polymer_line(7, "O", "O", resname="HOH", chain="A", resi=416, record="HETATM"),
+            _polymer_line(8, "CA", "C", chain="A", resi=416, icode="A"),
+            _polymer_line(9, "CA", "C", chain="A", resi=189),
+            _polymer_line(10, "O", "O", resname="HOH", chain="B", resi=416, record="HETATM"),
+            "END",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            pdb = Path(tmp) / "model.pdb"
+            pdb.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            selected = expand_harmonic_atoms(
+                pdb,
+                [{"chain": "A", "resi": 416, "name": "*", "alt": "", "icode": "", "sigma": 0.04}],
+            )
+            only_b = expand_harmonic_atoms(
+                pdb,
+                [{"chain": "A", "resi": 416, "name": "*", "alt": "B", "icode": ""}],
+            )
+            mixed = expand_harmonic_atoms(
+                pdb,
+                [
+                    {"chain": "A", "resi": 416, "name": "*", "alt": "", "icode": ""},
+                    {"chain": "A", "resi": 416, "name": "CA", "alt": "", "icode": "", "sigma": 0.01},
+                ],
+            )
+            kept = expand_harmonic_atoms(
+                pdb,
+                [
+                    {"chain": "A", "resi": 416, "name": "O5", "alt": "", "icode": ""},
+                    {"chain": "A", "resi": 416, "name": "*", "alt": "", "icode": ""},
+                ],
+            )
+            plain = [{"chain": "A", "resi": 416, "name": "MN1", "alt": "", "icode": ""}]
+            self.assertEqual(expand_harmonic_atoms(pdb, plain), plain)
+            with self.assertRaises(ValueError) as missing:
+                expand_harmonic_atoms(
+                    pdb, [{"chain": "A", "resi": 999, "name": "*", "alt": "", "icode": ""}]
+                )
+            with self.assertRaises(ValueError) as missing_alt:
+                expand_harmonic_atoms(
+                    pdb, [{"chain": "A", "resi": 416, "name": "*", "alt": "Q", "icode": ""}]
+                )
+        self.assertEqual(
+            [(atom["name"], atom["alt"], atom["icode"]) for atom in selected],
+            [
+                ("N", "", ""),
+                ("CA", "", ""),
+                ("CB", "B", ""),
+                ("H", "", ""),
+                ("MN", "", ""),
+                ("O", "", ""),
+                ("CA", "", "A"),
+            ],
+        )
+        self.assertTrue(all(atom["sigma"] == 0.04 for atom in selected))
+        self.assertTrue(all(atom["chain"] == "A" and atom["resi"] == 416 for atom in selected))
+        text = external_harmonic_keywords(selected, 0.1)
+        self.assertIn("exte harm chain A residue 416 atom N sigma 0.040", text)
+        self.assertIn("exte harm chain A residue 416 atom CB altcode B sigma 0.040", text)
+        self.assertIn("exte harm chain A residue 416 atom MN sigma 0.040", text)
+        self.assertIn("exte harm chain A residue 416 atom O sigma 0.040", text)
+        self.assertIn("exte harm chain A residue 416 insertion A atom CA sigma 0.040", text)
+        self.assertNotIn("residue 189", text)
+        self.assertEqual(text.count("atom CA"), 2)
+        self.assertEqual([(atom["name"], atom["alt"]) for atom in only_b], [("CB", "B")])
+        by_key = {(atom["name"], atom["alt"], atom["icode"]): atom for atom in mixed}
+        self.assertEqual(by_key[("CA", "", "")]["sigma"], 0.01)
+        self.assertNotIn("sigma", by_key[("N", "", "")])
+        self.assertEqual(sum(1 for atom in mixed if atom["name"] == "CA" and atom["icode"] == ""), 1)
+        self.assertEqual(kept[0]["name"], "O5")
+        self.assertIn("MN", [atom["name"] for atom in kept])
+        self.assertNotIn("O5", [atom["name"] for atom in kept[1:]])
+        self.assertIn("residue 999", str(missing.exception))
+        self.assertIn("altloc Q", str(missing_alt.exception))
 
     def test_protein_atoms_outside_the_site_are_restrained_in_every_chain(self):
         cfg = {
